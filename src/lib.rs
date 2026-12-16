@@ -33,6 +33,8 @@
 //! ```
 //!
 //! Documents and element views are cheap handles (clone them freely); documents are `Send` and `Sync`.
+//! [`PassDocument::validate`] checks a document against the rules of PASS and ALPS; [`ProcessModel::snapshot`]
+//! copies a model into plain immutable data; [`sisi`] simulates a model and runs the model check of the Visio add-in.
 //! Logging goes through the [`log`](https://docs.rs/log) facade: loading with issues gives a warning.
 
 #![warn(missing_docs)]

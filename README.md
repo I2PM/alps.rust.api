@@ -8,10 +8,10 @@ of [alps.java.api](https://github.com/I2PM/alps.java.api) (the reference),
 [alps.typescript.api](https://github.com/I2PM/alps.typescript.api) and alps.net.api, and reads models exactly as they
 do. It is built on the [oxigraph](https://github.com/oxigraph/oxigraph) parsers (oxttl, oxrdfxml, oxjsonld).
 
-> **Status: in development (0.1.0-dev), not released. Phase 1 of 3.** Loading, IRI repair, the literal check, load
-> issues, inference, the typed views, editing and saving work, and give exactly the results of the reference on the
-> shared conformance suite and on 30 real models. Validation, snapshots, SiSi and the model check are not ported yet.
-> The API may still change.
+> **Status: in development (0.1.0-dev), not released; feature parity with the other libraries.** Loading, IRI
+> repair, the literal check, load issues, inference, the typed views, editing, saving, validation, snapshots, SiSi
+> and the model check work, and give exactly the results of the reference on the shared conformance suite (every
+> file of its 31 models and 3 scenarios) and on 30 real models. The API may still change.
 
 ## Quick start
 
@@ -57,6 +57,123 @@ Names follow Rust conventions (`subject.base_behavior()`, `state.outgoing_transi
 write a kind as a constant (`FULLY_SPECIFIED`, `IRI_REPAIRED`), `kind.constant_name()` (and `Display`) gives the same
 text, and `"FULLY_SPECIFIED".parse::<SubjectKind>()` reads it.
 
+## Validation
+
+`doc.validate()` checks a document against the rules of PASS and ALPS and returns a `ValidationReport`; it never
+changes the document. The checks come in groups (`Check`): `Structure` (the SHACL shapes derived from the ontologies'
+restrictions, evaluated by the library itself), `Contradictions` (disjoint types), `LinkTypes`, `Behavior` and
+`Interaction`. Each finding has a severity (`Info`, `Warning`, `Error`), a stable rule name, the element and a
+message, identical to the other libraries'.
+
+```rust,no_run
+use alps_api::{Check, LoadOptions, PassDocument, Severity, ValidationOptions};
+
+fn main() -> alps_api::Result<()> {
+    let doc = PassDocument::load("order-process.owl")?;
+    let report = doc.validate();
+    println!("{report}"); // a summary line and one line per finding
+    if !report.conforms() {
+        for issue in report.errors() {
+            println!("{} {} {}", issue.rule(), issue.element_iri(), issue.message());
+        }
+    }
+    println!("{:?}", report.count_by_rule());
+
+    // fewer checks, a higher minimum severity, a rule switched off
+    let quick = ValidationOptions::defaults()
+        .without(&[Check::Interaction])
+        .with_minimum_severity(Severity::Warning)
+        .disable(&["behavior-priority"]);
+    println!("{}", doc.validate_with(&quick));
+
+    // validate on load and refuse to save a document with errors (save then fails with Error::ValidationFailed)
+    let options = ValidationOptions::defaults()
+        .with_validate_on_load(true)
+        .with_reject_save_with_errors(true)
+        .with_on_report(|r| eprintln!("{r}"));
+    let doc = PassDocument::load_with("order-process.owl", &LoadOptions::new().validation(options))?;
+    doc.save("checked.owl")?;
+    Ok(())
+}
+```
+
+While a document is unchanged (`doc.revision()`), validating again with the same checks returns the previous report;
+`doc.current_validation()` gives it without validating.
+
+## Snapshots
+
+`model.snapshot()` copies a process model into a `ProcessSnapshot`: plain, immutable data whose elements point to each
+other directly (no RDF, no inference, no locking), for programs that read a model many times, such as a workflow
+engine or a simulator. Its element views (`SubjectSnapshot`, `StateSnapshot`, `TransitionSnapshot`, ...) borrow the
+snapshot and are `Copy`; a snapshot is `Send` and `Sync`. Timeouts are read as `DayTimeDuration`s, exactly (in
+nanoseconds) and written like Java's `Duration.toString`.
+
+```rust,no_run
+use alps_api::PassDocument;
+
+fn main() -> alps_api::Result<()> {
+    let doc = PassDocument::load("order-process.owl")?;
+    let snap = doc.process_models()[0].snapshot();
+    for subject in snap.subjects() {
+        let Some(behavior) = subject.base_behavior() else { continue };
+        for state in behavior.states() {
+            for t in state.outgoing_transitions() {
+                let target = t.target().map(|s| s.name()).unwrap_or("-");
+                let timeout = t.timeout_duration().map(|d| d.to_string()).unwrap_or_default();
+                println!("{} {} -> {target} {timeout}", subject.name(), state.name());
+                if t.is_send() {
+                    println!("  received by {:?}", snap.matching_receives(&t));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+```
+
+## SiSi and the model check
+
+`alps_api::sisi` is SiSi (SimpleSim), the simulation and model check of the ALPS Visio add-in, ported from alps-sisi
+(Java) like in the other libraries, with identical results. It computes for each subject the time of one run of its
+behavior (with waiting for messages), waiting and billed times, costs, the chances to end in each end state, value
+stream (VSM) times and times per element category, from the SimpleSim values of the model; and it reports the
+modelling problems it finds, in the sections of the add-in's model check report.
+
+```rust,no_run
+use alps_api::PassDocument;
+use alps_api::sisi::{self, ModelCheckOptions, Section, SiSiSettings};
+
+fn main() -> alps_api::Result<()> {
+    let doc = PassDocument::load("order-process.owl")?;
+    let model = &doc.process_models()[0];
+
+    let result = sisi::run(model); // the add-in's defaults; sisi::run_with(model, &settings) for others
+    for s in result.subjects() {
+        println!("{}: {} (end states: {:?})", s.name(), s.active_duration(), s.end_state_chances());
+    }
+    println!("{}", result.report()); // or result.subjects_csv(), end_states_csv(), findings_csv(), html(title)
+    let deeper = sisi::run_with(model, &SiSiSettings::defaults().with_max_recursion_depth(4));
+    println!("{}", deeper.findings().len());
+
+    // the Model Check button: depth 2, findings by section, advice
+    let check = sisi::model_check(model, &ModelCheckOptions::defaults());
+    for f in check.findings_in(Section::Construction) {
+        println!("fix first: {f}");
+    }
+    println!("{}", check.advice());
+
+    // validation first (a still current validation is reused), SiSi only if it finds no errors
+    let check = sisi::model_check(model, &ModelCheckOptions::defaults().with_depth(3)?.with_validation());
+    println!("{check}"); // text for people
+    println!("{}", check.to_json()); // the same for programs and agents (format: FORMAT.md of alps.conformance)
+    Ok(())
+}
+```
+
+SiSi runs on a thread of its own with a large stack (path trees are built recursively). It also runs on a snapshot
+(`sisi::run_snapshot`, `sisi::model_check_snapshot`); element categories are then named by their IDs, as a snapshot
+does not hold the labels of the category classes.
+
 ## Design
 
 - A `PassDocument` is a cheap handle (an `Arc` around the document and a lock); clone it freely. Documents are `Send`
@@ -68,6 +185,12 @@ text, and `"FULLY_SPECIFIED".parse::<SubjectKind>()` reads it.
 - Every view reads the document, so changes are visible at once through all handles. Lists are sorted by IRI.
 - One error type, `alps_api::Error`, and `alps_api::Result`. Bad input files never panic: they give load issues or
   `Error::Unreadable`, exactly where the reference does.
+- Reports, options and results are plain values: `ValidationReport` (cheap to clone), `ValidationOptions`,
+  `SimulationResult`, `ModelCheckReport`, `ModelCheckOptions`, `SiSiSettings`. Options are built with `with_...`
+  methods.
+- SiSi's engine keeps its path trees, subject runs and response paths in arenas and refers to them by index; the
+  order of every calculation follows the other ports, so the floating-point results are the same to the last bit.
+  Java's number formatting (`Double.toString`, `String.format`), `Math.round` and `DoubleStream.sum` are reproduced.
 
 ## Features
 
@@ -89,24 +212,31 @@ text, and `"FULLY_SPECIFIED".parse::<SubjectKind>()` reads it.
   (`standard_pass::hasModelComponentID`).
 - What the library needs from the ontologies is generated into the code (`tools/generate.mjs`), so nothing is parsed
   at startup.
-- Logging through the [`log`](https://docs.rs/log) facade: loading with issues gives a warning.
+- Validation with the rules and messages of the other libraries, on demand, on load or before saving.
+- Snapshots: immutable plain copies of a model for fast runtime use.
+- SiSi and the model check (`alps_api::sisi`), with CSV, HTML, text and JSON reports.
+- Logging through the [`log`](https://docs.rs/log) facade: loading with issues gives a warning (target
+  `alps_api::document`); validating logs its time and number of findings, or that it reused the previous report, at
+  Debug; SiSi (target `alps_api::sisi`) logs a summary of every run and the model check's validation step at Info,
+  and each subject, finding and the number of iterations at Debug.
 
 ## Same results as the other libraries
 
 `tests/conformance.rs` checks the library against the shared conformance suite,
 [alps.conformance](https://github.com/I2PM/alps.conformance) (found next to this repository or through
-`ALPS_CONFORMANCE`): for each of its 28 models its load issues and how it reads (`load-issues.txt`, `reading.txt`),
-and the statements every editing scenario saves. Every file is compared byte for byte; the files of later phases
-(validation, snapshots, SiSi, model check) are added to `tests/common/mod.rs` as they are ported.
-`tests/real_models.rs` does the same for folders of real models (see the comment in the file); on 2026-12-16 all 30
-real models read the same as in Java.
+`ALPS_CONFORMANCE`): for each of its 31 models every file of the suite (load issues, reading, snapshot, validation,
+and SiSi's subjects, end states, findings and both model checks), and the statements every editing scenario saves.
+Every file is compared byte for byte. `tests/real_models.rs` does the same for folders of real models (see the
+comment in the file); on 2026-12-16 all files of all 30 real models were the same as in Java.
 
 Known differences from the reference:
 
 - Comments inside XML literals (`rdf:parseType="Literal"`) are lost: the RDF/XML parser drops them, Jena keeps them.
 - Encodings other than UTF-8, UTF-16, ISO-8859-1, US-ASCII and windows-1252 in an XML declaration are read as UTF-8.
 - When several invalid literals have the same value and line, their order can differ (Jena's order is that of its
-  hash tables).
+  hash tables). The same holds for validation findings that tie in severity, rule and element.
+- `DayTimeDuration` is exact up to the range of a 128-bit number of nanoseconds, as in the TypeScript and C#
+  libraries; Java's `Duration.parse` refuses durations beyond 2^63 seconds.
 
 ## Development
 
@@ -114,7 +244,7 @@ The toolchain needs nothing but Rust (edition 2024, Rust 1.85 or later).
 
 ```sh
 cargo build
-cargo test                       # unit tests, the API, the conformance suite
+cargo test                       # unit tests, the API, validation, snapshots, SiSi, the conformance suite
 cargo test --release --lib       # also checks that editing 1,000 states takes well under a second
 ALPS_COMPARE="<models>=<expected>;..." cargo test --test real_models   # real models, see tests/real_models.rs
 cargo clippy --all-targets && cargo fmt --check
