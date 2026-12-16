@@ -1,0 +1,6 @@
+# The portable GNU toolchain this repository is developed with has no assembler, so dlltool cannot create the import
+# library getrandom (a dependency of oxrdf) needs for its default Windows backend (raw-dylib). The legacy backend
+# (RtlGenRandom from advapi32) links against an import library the toolchain has. Nothing else changes; crates that
+# depend on alps-api are not affected by this file.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["--cfg", 'getrandom_backend="windows_legacy"']
