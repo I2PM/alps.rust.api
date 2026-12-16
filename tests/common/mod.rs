@@ -1,18 +1,15 @@
 //! The conformance suite's files (FORMAT.md in alps.conformance) for a loaded document, its editing scenarios, and
 //! comparing with the reference; a port of alps.net.api's Conformance.cs and SuiteFiles.cs.
 //!
-//! Each phase of the library adds the files it produces to [`IMPLEMENTED`] and to [`document_files`]; the comparison
-//! checks every file the library produces, and that it produces each implemented file the reference has.
+//! The comparison checks every file the library produces, and that it produces every file the reference has.
 
 #![allow(dead_code)]
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use alps_api::sisi::{self, ModelCheckOptions};
 use alps_api::*;
-
-/// The files of the suite this library produces so far (phase 1: loading and reading; phase 2: validation).
-pub const IMPLEMENTED: &[&str] = &["load-issues.txt", "reading.txt", "validation.txt"];
 
 /// The conformance suite: ALPS_CONFORMANCE, else alps.conformance next to this repository.
 pub fn suite() -> Option<PathBuf> {
@@ -43,11 +40,111 @@ pub fn document_files(doc: &PassDocument) -> Vec<(String, String)> {
     let validation = report.issues().iter().map(|i| {
         format!("{} {} {} | {}", i.severity().constant_name(), i.rule(), i.element_iri(), one_line(i.message()))
     });
-    vec![
+    let models = doc.process_models();
+    let mut files = vec![
         ("load-issues.txt".to_string(), text(issues)),
         ("reading.txt".to_string(), text(reading(doc))),
+        ("snapshot.txt".to_string(), text(models.iter().flat_map(snapshot))),
         ("validation.txt".to_string(), text(validation)),
-    ]
+    ];
+    // the files of SiSi and the model check per model, sorted by IRI (sisi/ for one model, else sisi-<id>/)
+    let mut sorted = models.clone();
+    sorted.sort_by(|a, b| a.iri().encode_utf16().cmp(b.iri().encode_utf16()));
+    for m in &sorted {
+        let folder = if sorted.len() == 1 {
+            "sisi".to_string()
+        } else {
+            let id = m.id().filter(|i| !i.is_empty()).unwrap_or_else(|| m.iri().to_string());
+            let local = &id[id.rfind(['#', '/']).map_or(0, |i| i + 1)..];
+            let safe: String = local
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+                .collect();
+            format!("sisi-{safe}")
+        };
+        let result = sisi::run(m);
+        files.push((format!("{folder}/subjects.csv"), result.subjects_csv()));
+        files.push((format!("{folder}/end-states.csv"), result.end_states_csv()));
+        files.push((format!("{folder}/findings.csv"), result.findings_csv()));
+        files.push((
+            format!("{folder}/model-check.json"),
+            sisi::model_check(m, &ModelCheckOptions::defaults()).to_json(),
+        ));
+        // validation.txt above validated the unchanged document already: the model check reuses that result
+        let validated = sisi::model_check(m, &ModelCheckOptions::defaults().with_validation());
+        files.push((format!("{folder}/model-check-validated.json"), validated.to_json()));
+    }
+    files
+}
+
+pub fn snapshot(model: &ProcessModel) -> Vec<String> {
+    let snap = model.snapshot();
+    let mut out =
+        vec![format!("snapshot {} size={} start={}", model.iri(), snap.size(), snaps(&snap.start_subjects()))];
+    for s in snap.subjects() {
+        out.push(format!(
+            "  subject {} kind={} base={} behaviors={} in={} out={} refs={}",
+            s.iri(),
+            s.kind().constant_name(),
+            snap_iri(s.base_behavior()),
+            snaps(&s.behaviors()),
+            snaps(&s.incoming_message_exchanges()),
+            snaps(&s.outgoing_message_exchanges()),
+            snap_iri(s.referenced_subject())
+        ));
+        for b in s.behaviors() {
+            out.push(format!(
+                "    behavior {} initial={} ends={} states={} transitions={}",
+                b.iri(),
+                snap_iri(b.initial_state()),
+                snaps(&b.end_states()),
+                b.states().len(),
+                b.transitions().len()
+            ));
+            for st in b.states() {
+                out.push(format!(
+                    "      state {} containing={} inner={} initialInner={} out={} in={}",
+                    st.iri(),
+                    snap_iri(st.containing_state()),
+                    snaps(&st.inner_states()),
+                    snap_iri(st.initial_inner_state()),
+                    snaps(&st.outgoing_transitions()),
+                    snaps(&st.incoming_transitions())
+                ));
+            }
+            for t in b.transitions() {
+                out.push(format!(
+                    "      transition {} source={} target={} message={} partner={} exchange={} duration={}",
+                    t.iri(),
+                    snap_iri(t.source()),
+                    snap_iri(t.target()),
+                    snap_iri(t.message_type()),
+                    snap_iri(t.partner()),
+                    snap_iri(t.message_exchange()),
+                    t.timeout_duration().map_or("-".to_string(), |d| d.to_string())
+                ));
+                if t.is_send() {
+                    out.push(format!("        receives={}", snaps(&snap.matching_receives(&t))));
+                }
+                if t.is_receive() {
+                    out.push(format!("        sends={}", snaps(&snap.matching_sends(&t))));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn snap_iri<'a, T: std::ops::Deref<Target = ElementSnapshot<'a>>>(e: Option<T>) -> String {
+    e.map_or("-".to_string(), |e| e.iri().to_string())
+}
+
+/// `[iri1,iri2]`, sorted by UTF-16 code units.
+fn snaps<'a, T: std::ops::Deref<Target = ElementSnapshot<'a>>>(list: &[T]) -> String {
+    let mut v: Vec<Vec<u16>> = list.iter().map(|e| e.iri().encode_utf16().collect()).collect();
+    v.sort();
+    let v: Vec<String> = v.iter().map(|u| String::from_utf16_lossy(u)).collect();
+    format!("[{}]", v.join(","))
 }
 
 pub fn reading(doc: &PassDocument) -> Vec<String> {
@@ -155,19 +252,9 @@ fn num(n: Option<i32>) -> String {
 
 // ---------------------------------------------------------------- comparing
 
-/// The files of the reference for one model, among the files this library implements.
+/// The files of the reference for one model (all of them: the library implements every file of the suite).
 pub fn expected_files(expected_dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(expected_dir)
-        .map(|d| {
-            d.filter_map(|e| e.ok())
-                .filter(|e| e.path().is_file())
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    names.retain(|n| IMPLEMENTED.contains(&n.as_str()));
-    names.sort();
-    names
+    files_below(expected_dir)
 }
 
 /// Compares the produced files with the reference; the differences, as messages.

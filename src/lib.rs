@@ -37,12 +37,61 @@
 
 #![warn(missing_docs)]
 
+/// An enum with constant names (`LINK_TYPES`), Display and FromStr, as the other libraries write them.
+macro_rules! named_enum {
+    (
+        $(#[$meta:meta])*
+        $name:ident {
+            $( $(#[$vmeta:meta])* $variant:ident = $constant:literal, )*
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub enum $name {
+            $( $(#[$vmeta])* $variant, )*
+        }
+
+        impl $name {
+            /// All values, in their order.
+            pub const ALL: &'static [$name] = &[$($name::$variant),*];
+
+            /// The name the other PASS libraries and the conformance suite use (e.g. `LINK_TYPES`).
+            pub fn constant_name(self) -> &'static str {
+                match self { $($name::$variant => $constant,)* }
+            }
+        }
+
+        /// The constant name (e.g. `LINK_TYPES`).
+        impl ::std::fmt::Display for $name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                f.write_str(self.constant_name())
+            }
+        }
+
+        /// Parses a constant name (e.g. `LINK_TYPES`) or a Rust name (e.g. `LinkTypes`).
+        impl ::std::str::FromStr for $name {
+            type Err = $crate::Error;
+
+            fn from_str(s: &str) -> ::std::result::Result<Self, $crate::Error> {
+                $(
+                    if s == $constant || s == stringify!($variant) {
+                        return Ok($name::$variant);
+                    }
+                )*
+                Err($crate::Error::InvalidArgument(format!("No {} named {}", stringify!($name), s)))
+            }
+        }
+    };
+}
+
 mod document;
 mod element;
 mod error;
 mod graph;
 mod issues;
 mod kinds;
+pub mod sisi;
+mod snapshot;
 mod state;
 mod term;
 mod validation;
@@ -86,6 +135,10 @@ pub use issues::{
     IriHandling, IssueListener, Links, LoadIssue, LoadIssueKind, LoadOptions, ParseOptions, RdfFormat, SaveOptions,
 };
 pub use kinds::{AlpsTransitionType, BehaviorKind, ConditionKind, LayerKind, StateKind, SubjectKind, TransitionKind};
+pub use snapshot::{
+    DayTimeDuration, ElementSnapshot, MessageExchangeSnapshot, MessageSpecificationSnapshot, ProcessSnapshot,
+    StateSnapshot, SubjectBehaviorSnapshot, SubjectSnapshot, TransitionSnapshot,
+};
 pub use state::ViewType;
 pub use term::{RDF_LANG_STRING, RdfTerm, RdfTriple, TermKind, XSD_STRING};
 pub use validation::{Check, ReportListener, Severity, ValidationIssue, ValidationOptions, ValidationReport};

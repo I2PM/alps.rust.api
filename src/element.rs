@@ -433,6 +433,11 @@ impl ProcessModel {
         self.wrap_all(nodes)
     }
 
+    /// An immutable plain copy of the model for fast runtime use (see [`ProcessSnapshot`](crate::ProcessSnapshot)).
+    pub fn snapshot(&self) -> crate::ProcessSnapshot {
+        self.read(crate::snapshot::ProcessSnapshot::build)
+    }
+
     /// Adds a new layer to this model ([`LayerKind::Standard`] for a plain one).
     pub fn create_layer(&self, id: &str, kind: LayerKind) -> Result<ModelLayer> {
         let node = self.write(|s, n| s.create_layer(n, id, kind))?;

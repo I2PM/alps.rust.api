@@ -2,59 +2,11 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::str::FromStr;
 use std::sync::Arc;
 
 use crate::document::PassDocument;
 use crate::element::PassElement;
-use crate::error::Error;
 use crate::internal::text::cmp_ordinal;
-
-macro_rules! named_enum {
-    (
-        $(#[$meta:meta])*
-        $name:ident {
-            $( $(#[$vmeta:meta])* $variant:ident = $constant:literal, )*
-        }
-    ) => {
-        $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-        pub enum $name {
-            $( $(#[$vmeta])* $variant, )*
-        }
-
-        impl $name {
-            /// All values, in their order.
-            pub const ALL: &'static [$name] = &[$($name::$variant),*];
-
-            /// The name the other PASS libraries and the conformance suite use (e.g. `LINK_TYPES`).
-            pub fn constant_name(self) -> &'static str {
-                match self { $($name::$variant => $constant,)* }
-            }
-        }
-
-        /// The constant name (e.g. `LINK_TYPES`).
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(self.constant_name())
-            }
-        }
-
-        /// Parses a constant name (e.g. `LINK_TYPES`) or a Rust name (e.g. `LinkTypes`).
-        impl FromStr for $name {
-            type Err = Error;
-
-            fn from_str(s: &str) -> Result<Self, Error> {
-                $(
-                    if s == $constant || s == stringify!($variant) {
-                        return Ok($name::$variant);
-                    }
-                )*
-                Err(Error::InvalidArgument(format!("No {} named {}", stringify!($name), s)))
-            }
-        }
-    };
-}
 
 named_enum! {
     /// Groups of checks. Later versions may add groups.
@@ -319,7 +271,7 @@ impl ValidationOptions {
         self.validate_on_save || self.reject_save_with_errors
     }
 
-    /// Whether saving is refused (with [`Error::ValidationFailed`]) if validation before saving finds errors;
+    /// Whether saving is refused (with [`Error::ValidationFailed`](crate::Error::ValidationFailed)) if validation before saving finds errors;
     /// implies [`validate_on_save`](Self::validate_on_save).
     pub fn reject_save_with_errors(&self) -> bool {
         self.reject_save_with_errors
