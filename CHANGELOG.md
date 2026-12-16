@@ -14,6 +14,8 @@ the reference's, byte for byte, and so are the statements, load issues, validati
   IRIs of all ontology terms.
 - Reading through inference over the bundled Standard PASS 1.1.0 and ALPS 0.9.0 ontologies (class and property
   hierarchies, inverse properties), kept up to date edit by edit.
+- `label()` as in all PASS libraries: labels sorted by language tag (Jena's case), per tag the smallest text; the
+  first English one (`en`, `en-*`), else the untagged one, else the first. The same in snapshots.
 - Editing that keeps the model consistent, and cascading delete. Saving writes links in both directions, or exactly
   the statements (`Links::AsStated`).
 - Tolerant loading: invalid IRIs are repaired and reported (or refused with `IriHandling::Strict`); literals that do
@@ -24,16 +26,24 @@ the reference's, byte for byte, and so are the statements, load issues, validati
 - SiSi and the model check of the ALPS Visio add-in (`alps_api::sisi`), with CSV, HTML, text and JSON reports.
 - Logging through the `log` facade.
 
-Read as the reference (Apache Jena) reads, found with the conformance suite:
+Read and written as the reference (Apache Jena) reads and writes, found with the conformance suite:
 
-- Encodings as Java decodes them: UTF-8, UTF-16 and the single-byte charsets ISO-8859-1 to -16 (those Java has),
-  windows-1250 to -1258, KOI8-R, KOI8-U, IBM437, IBM850 and US-ASCII, by Java's names and aliases; bytes Java has no
-  character for become U+FFFD. The tables are generated from Java (`tools/CharsetTables.java`).
+- Encodings as Java decodes them: UTF-8, UTF-16 and all 48 single-byte charsets of Java (US-ASCII, ISO-8859-1 to
+  -16 as far as Java has them, windows-874 and -1250 to -1258, TIS-620, KOI8-R, KOI8-U, the IBM code pages 437 to 869
+  and 00858, and the Mac charsets), by Java's names and aliases; bytes Java has no character for become U+FFFD. The
+  tables are generated from Java (`tools/CharsetTables.java`), the same set as in the other libraries.
 - XML literals in the form Jena gives them, taken from the source text, so comments and processing instructions are
   kept (the RDF/XML parser drops them); empty XML literals are read.
 - IRIs are split into namespace and local name as Jena does (XML 1.1 names), in validation messages and in the
   property names of invalid-literal issues.
 - Validation findings that tie in severity, rule and element are ordered by their message.
 - Durations: Jena's limits of duration literals; timeouts beyond the range of a Java `long` of seconds are not read.
-- Language tags in Jena's case, only the default graph of JSON-LD, Turtle IRIs with characters such as `|` or `{`,
+- Any language tag is readable, in Jena's case (`EN-us` becomes `en-US`, `a-DE` stays, `EN_us` stays as written);
+  JSON-LD leaves out values whose tag is not a well-formed RFC 5646 tag, as the reference's JSON-LD processor does.
+- Only the default graph of JSON-LD, Turtle IRIs with characters such as `|` or `{`,
   and the lines of invalid literals where Jena's parsers report them (searched in the text for N-Triples).
+- IRIs in N-Triples and Turtle are escaped as Jena escapes them (`\u007C` for `|`, and so on), so each statement is
+  written as the reference writes it.
+- RDF/XML that Jena cannot write is refused instead of written unreadable: `doc.serialize` returns a `Result`, and
+  saving fails with `Error::Unwritable`, for example for a property `http://example.org/props/9` (no XML name) or
+  `urn:x-props:limit-5` (whose namespace `urn:x-props:` is no IRI Jena accepts), or an IRI with a `|`.

@@ -10,7 +10,7 @@ do. It is built on the [oxigraph](https://github.com/oxigraph/oxigraph) parsers 
 
 Version 1.1.1 has feature parity with alps.java.api 1.1.1: loading, IRI repair, the literal check, load issues,
 inference, the typed views, editing, saving, validation, snapshots, SiSi and the model check give exactly the results
-of the reference on the shared conformance suite (every file of its 40 models and 3 scenarios) and on 30 real models.
+of the reference on the shared conformance suite (every file of its 42 models and 3 scenarios) and on 30 real models.
 
 ```toml
 [dependencies]
@@ -209,10 +209,15 @@ does not hold the labels of the category classes.
 - Editing that keeps the model consistent and writes what the PASS tools write; cascading delete.
 - Tolerant loading: invalid IRIs are repaired the same way as in the other libraries and reported, or refused with
   `IriHandling::Strict`; values that do not match their datatype are kept and reported (`doc.load_issues()`).
-- Read as the reference (Apache Jena) reads: the encodings Java decodes (UTF-8, UTF-16 and the single-byte
-  charsets: ISO-8859-x, windows-125x, KOI8-R/U, IBM437/850), language tags in Jena's case (`de-DE`), XML literals in
-  Jena's canonical form with their comments, IRIs split into namespace and local name as Jena splits them, only the default graph of JSON-LD, Turtle IRIs with characters such as `|` or
-  `{`, and the line numbers of invalid literals from where Jena's parser reports them.
+- Read as the reference (Apache Jena) reads: the encodings Java decodes (UTF-8, UTF-16 and all 48 single-byte
+  charsets of Java: ISO-8859-x, windows-125x, KOI8-R/U, the IBM and Mac code pages, ...), any language tag, in Jena's
+  case (`de-DE`; JSON-LD leaves out values whose tag is not well-formed), XML literals in Jena's canonical form with
+  their comments, IRIs split into namespace and local name as Jena splits them, only the default graph of JSON-LD,
+  Turtle IRIs with characters such as `|` or `{`, and the line numbers of invalid literals from where Jena's parser
+  reports them.
+- Written as the reference writes: IRIs in N-Triples and Turtle escaped as Jena escapes them (`\u007C`), and RDF/XML
+  refused (`Error::Unwritable`) where Jena cannot write it either, such as a property `http://example.org/props/9`
+  that has no XML name; `doc.serialize` therefore returns a `Result`.
 - `standard_pass` and `alps`: the IRIs of all ontology terms, named as in the other libraries
   (`standard_pass::hasModelComponentID`).
 - What the library needs from the ontologies is generated into the code (`tools/generate.mjs`), so nothing is parsed
@@ -229,7 +234,7 @@ does not hold the labels of the category classes.
 
 `tests/conformance.rs` checks the library against the shared conformance suite,
 [alps.conformance](https://github.com/I2PM/alps.conformance) (found next to this repository or through
-`ALPS_CONFORMANCE`): for each of its 40 models every file of the suite (load issues, reading, snapshot, validation,
+`ALPS_CONFORMANCE`): for each of its 42 models every file of the suite (load issues, reading, snapshot, validation,
 and SiSi's subjects, end states, findings and both model checks), and the statements every editing scenario saves.
 Every file is compared byte for byte. `tests/real_models.rs` does the same for folders of real models (see the
 comment in the file); on 2026-12-16 all files of all 30 real models were the same as in Java.
@@ -240,6 +245,12 @@ Known differences from the reference:
   read as UTF-8; Java decodes them.
 - When several invalid literals have the same value and line but different datatypes, their order can differ (Jena's
   order is that of its hash tables).
+- Saved files hold the same statements, each written the same way in N-Triples, but the layout differs: the order of
+  statements (sorted here, Jena's hash order there), prefixes and pretty-printing in Turtle and RDF/XML, and JSON-LD
+  in expanded form (the reference writes compacted JSON-LD with a context).
+- RDF/XML is refused for the IRIs Jena refuses that matter in practice (characters never allowed in an IRI,
+  incomplete %-escapes, `http:` without an authority, `urn:` without a valid namespace identifier, property IRIs
+  without an XML name); Jena checks IRIs more thoroughly, and its messages for characters name a position.
 
 ## Development
 
