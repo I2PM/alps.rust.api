@@ -170,16 +170,138 @@ impl Converter {
     }
 }
 
-/// A language tag in the case the reference (Apache Jena, `LangTagX.formatLanguageTag`) gives it: the first subtag
-/// in lower case; then a script (4 letters) in title case (`Hant`), a region (2 letters) in upper case (`DE`), and
-/// everything after a singleton (a later subtag of one character) in lower case. A tag with characters other than
-/// letters, digits and dashes, or an empty subtag, stays as written. The parsers give tags in lower case.
+/// A language tag in the case the reference gives it (Jena's `LangTagX.formatLanguageTag`): a tag Jena parses as
+/// RFC 5646 in the case of BCP 47 (`EN-us` becomes `en-US`, `zh-hant-tw` `zh-Hant-TW`, grandfathered tags as
+/// registered), else a tag of letters, digits and dashes subtag by subtag (Jena's `LangTags.basicFormat`), else as it
+/// is (`en_US`). Checked against Jena on generated tags.
 pub(crate) fn canonical_language(tag: &str) -> String {
-    if tag.is_empty()
-        || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        || tag.split('-').any(str::is_empty)
-    {
-        return tag.to_string();
+    if tag.is_empty() {
+        return String::new();
+    }
+    rfc5646_language(tag).or_else(|| basic_language(tag)).unwrap_or_else(|| tag.to_string())
+}
+
+const GRANDFATHERED: [&str; 26] = [
+    "en-GB-oed",
+    "i-ami",
+    "i-bnn",
+    "i-default",
+    "i-enochian",
+    "i-hak",
+    "i-klingon",
+    "i-lux",
+    "i-mingo",
+    "i-navajo",
+    "i-pwn",
+    "i-tao",
+    "i-tay",
+    "i-tsu",
+    "sgn-BE-FR",
+    "sgn-BE-NL",
+    "sgn-CH-DE",
+    "art-lojban",
+    "cel-gaulish",
+    "no-bok",
+    "no-nyn",
+    "zh-guoyu",
+    "zh-hakka",
+    "zh-min",
+    "zh-min-nan",
+    "zh-xiang",
+];
+
+fn is_alpha(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic())
+}
+
+fn is_alnum(s: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn is_region(s: &str) -> bool {
+    (s.len() == 2 && is_alpha(s)) || (s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn title_case(s: &str) -> String {
+    let lower = s.to_ascii_lowercase();
+    let mut chars = lower.chars();
+    chars.next().map_or(String::new(), |c| c.to_ascii_uppercase().to_string() + chars.as_str())
+}
+
+/// Jena's RFC 5646 parse of a tag, formatted; `None` where it fails.
+fn rfc5646_language(tag: &str) -> Option<String> {
+    if let Some(g) = GRANDFATHERED.iter().find(|g| g.eq_ignore_ascii_case(tag)) {
+        return Some((*g).to_string());
+    }
+    let parts: Vec<&str> = tag.split('-').collect();
+    let n = parts.len();
+    if parts[0].eq_ignore_ascii_case("x") {
+        return (n >= 2 && parts[1..].iter().all(|p| is_alnum(p, 1, 8))).then(|| tag.to_ascii_lowercase());
+    }
+    let language = parts[0];
+    if !is_alpha(language) || !(2..=8).contains(&language.len()) {
+        return None;
+    }
+    let mut out = vec![language.to_ascii_lowercase()];
+    let mut i = 1;
+    if language.len() <= 3 {
+        while i < n && is_alpha(parts[i]) && parts[i].len() == 3 {
+            out.push(parts[i].to_ascii_lowercase());
+            i += 1;
+        }
+    }
+    if i < n && is_alpha(parts[i]) && parts[i].len() == 4 {
+        out.push(title_case(parts[i]));
+        i += 1;
+    } else if i < n && is_alnum(parts[i], 4, 4) && !parts[i].as_bytes()[0].is_ascii_digit() {
+        return None;
+    }
+    if i < n && is_region(parts[i]) {
+        out.push(parts[i].to_ascii_uppercase());
+        i += 1;
+    }
+    while i < n && is_alnum(parts[i], 4, 8) {
+        out.push(parts[i].to_ascii_lowercase());
+        i += 1;
+    }
+    let mut singletons: Vec<String> = Vec::new();
+    while i < n && is_alnum(parts[i], 1, 1) && !parts[i].eq_ignore_ascii_case("x") {
+        let singleton = parts[i].to_ascii_lowercase();
+        if singletons.contains(&singleton) {
+            return None;
+        }
+        singletons.push(singleton.clone());
+        out.push(singleton);
+        i += 1;
+        let start = i;
+        while i < n && is_alnum(parts[i], 2, 8) {
+            out.push(parts[i].to_ascii_lowercase());
+            i += 1;
+        }
+        if i == start {
+            return None;
+        }
+    }
+    if i < n && parts[i].eq_ignore_ascii_case("x") {
+        out.push("x".to_string());
+        i += 1;
+        let start = i;
+        while i < n && is_alnum(parts[i], 1, 8) {
+            out.push(parts[i].to_ascii_lowercase());
+            i += 1;
+        }
+        if i == start {
+            return None;
+        }
+    }
+    (i == n).then(|| out.join("-"))
+}
+
+/// Jena's `LangTags.basicFormat`; `None` where it fails (a character other than letters, digits and '-', or a
+/// final '-').
+fn basic_language(tag: &str) -> Option<String> {
+    if tag.ends_with('-') || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return None;
     }
     let mut out = String::with_capacity(tag.len());
     let mut after_singleton = false;
@@ -187,28 +309,20 @@ pub(crate) fn canonical_language(tag: &str) -> String {
         if i > 0 {
             out.push('-');
         }
-        let lower = sub.to_ascii_lowercase();
         if i == 0 || after_singleton {
-            out.push_str(&lower);
-            continue;
+            out.push_str(&sub.to_ascii_lowercase());
+        } else if sub.len() == 2 {
+            out.push_str(&sub.to_ascii_uppercase());
+        } else if sub.len() == 4 {
+            out.push_str(&title_case(sub));
+        } else {
+            out.push_str(&sub.to_ascii_lowercase());
         }
-        match sub.len() {
-            2 => out.push_str(&sub.to_ascii_uppercase()),
-            4 => {
-                let mut chars = lower.chars();
-                if let Some(c) = chars.next() {
-                    out.push(c.to_ascii_uppercase());
-                    out.push_str(chars.as_str());
-                }
-            }
-            1 => {
-                out.push_str(&lower);
-                after_singleton = true;
-            }
-            _ => out.push_str(&lower),
+        if i > 0 && sub.len() == 1 {
+            after_singleton = true;
         }
     }
-    out
+    Some(out)
 }
 
 /// Whether a language tag is well-formed as the reference's JSON-LD processor (Titanium) requires: an RFC 5646
@@ -274,9 +388,15 @@ fn written_language_tags(text: &str) -> HashMap<String, String> {
         let rest = rest.trim_start();
         let Some(quote) = rest.chars().next().filter(|&c| c == '"' || c == '\'') else { continue };
         let Some(close) = rest[1..].find(quote) else { continue };
-        let tag = &rest[1..=close];
-        if canonical_language(tag) == tag && tag.bytes().any(|b| b.is_ascii_uppercase()) {
-            tags.entry(tag.to_ascii_lowercase()).or_insert_with(|| tag.to_string());
+        let tag = rest[1..=close]
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&");
+        // only a tag Jena keeps as written depends on its case
+        if canonical_language(&tag) == tag && tag.bytes().any(|b| b.is_ascii_uppercase()) {
+            tags.entry(tag.to_ascii_lowercase()).or_insert(tag);
         }
     }
     tags
@@ -318,7 +438,9 @@ mod tests {
         assert_eq!(canonical_language("i-klingon"), "i-klingon");
         assert_eq!(canonical_language("de-a-xyz"), "de-a-xyz");
         assert_eq!(canonical_language("EN_us"), "EN_us");
-        assert_eq!(canonical_language("en--x"), "en--x");
+        assert_eq!(canonical_language("de-DE.utf8"), "de-DE.utf8");
+        assert_eq!(canonical_language("sgn-be-fr"), "sgn-BE-FR");
+        assert_eq!(canonical_language("en-us-abcd"), "en-US-abcd");
     }
 
     #[test]
