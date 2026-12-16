@@ -98,8 +98,12 @@ mod state;
 mod term;
 mod validation;
 
-/// Written by tools/generate.mjs from the ontologies and shapes in resources/, and left as written.
+/// Written by tools/generate.mjs from the ontologies and shapes in resources/, and by tools/CharsetTables.java from
+/// Java's charsets, and left as written.
 mod generated {
+    #[rustfmt::skip]
+    pub(crate) mod charsets;
+
     #[rustfmt::skip]
     pub mod vocabulary;
 

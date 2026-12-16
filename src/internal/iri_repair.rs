@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::generated::charsets;
 use crate::internal::json::{self, Json};
 use crate::internal::text::{is_js_whitespace, json_quote, line_of_offset};
 use crate::issues::{LoadIssue, LoadIssueKind};
@@ -50,7 +51,9 @@ fn ends_with_ws(text: &str, i: usize) -> bool {
 // ---------------------------------------------------------------- decoding
 
 /// Decodes bytes as the reference does (Java's `new String(bytes, charset)`): a byte order mark decides, else the
-/// encoding an XML declaration names, else UTF-8. Bytes that do not fit become U+FFFD.
+/// encoding an XML declaration names, else UTF-8. Bytes that do not fit become U+FFFD. Read: UTF-8, UTF-16 and the
+/// single-byte charsets of `generated/charsets.rs` (ISO-8859-x, windows-125x, KOI8-R/U, IBM437/850, US-ASCII);
+/// multi-byte charsets (Shift_JIS, EUC-*, GB*, Big5) are read as UTF-8.
 pub(crate) fn decode(data: &[u8]) -> String {
     if data.starts_with(&[0xef, 0xbb, 0xbf]) {
         return String::from_utf8_lossy(&data[3..]).into_owned();
@@ -67,16 +70,11 @@ pub(crate) fn decode(data: &[u8]) -> String {
             "utf-16" | "utf_16" | "utf16" | "unicode" | "unicodebig" | "utf-16be" | "utf_16be" | "x-utf-16be"
             | "iso-10646-ucs-2" | "unicodebigunmarked" => return utf16(data, true),
             "utf-16le" | "utf_16le" | "x-utf-16le" | "unicodelittleunmarked" => return utf16(data, false),
-            "iso-8859-1" | "iso8859_1" | "iso_8859_1" | "iso_8859-1" | "iso8859-1" | "8859_1" | "latin1" | "l1"
-            | "ibm819" | "ibm-819" | "cp819" | "csisolatin1" | "819" | "iso-ir-100" | "iso_8859-1:1987" => {
-                return data.iter().map(|&b| char::from(b)).collect();
-            }
-            "us-ascii" | "ascii" | "iso646-us" | "us" | "cp367" | "ibm367" | "csascii" | "default" | "646"
-            | "iso_646.irv:1983" | "ansi_x3.4-1968" | "ansi_x3.4-1986" | "iso_646.irv:1991" | "iso-ir-6" => {
-                return data.iter().map(|&b| if b < 0x80 { char::from(b) } else { '\u{FFFD}' }).collect();
-            }
-            "windows-1252" | "cp1252" | "cp5348" | "ibm-1252" | "ibm1252" => return windows_1252(data),
-            _ => {} // UTF-8, and encodings the library does not decode
+            other => {
+                if let Some(table) = charsets::single_byte(other) {
+                    return single_byte(data, table);
+                }
+            } // UTF-8, multi-byte charsets and labels Java does not know
         }
     }
     String::from_utf8_lossy(data).into_owned()
@@ -124,20 +122,12 @@ fn utf16(data: &[u8], big_endian: bool) -> String {
     char::decode_utf16(units).map(|r| r.unwrap_or('\u{FFFD}')).collect()
 }
 
-fn windows_1252(data: &[u8]) -> String {
-    // as Java's windows-1252: the five unassigned bytes become U+FFFD
-    const HIGH: [u16; 32] = [
-        0x20AC, 0xFFFD, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0xFFFD,
-        0x017D, 0xFFFD, 0xFFFD, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A,
-        0x0153, 0xFFFD, 0x017E, 0x0178,
-    ];
+/// Decodes a single-byte charset as Java does (bytes Java has no character for become U+FFFD).
+fn single_byte(data: &[u8], high: &[u16; 128]) -> String {
     data.iter()
-        .map(|&b| {
-            if (0x80..0xA0).contains(&b) {
-                char::from_u32(u32::from(HIGH[usize::from(b - 0x80)])).unwrap_or('\u{FFFD}')
-            } else {
-                char::from(b)
-            }
+        .map(|&b| match b {
+            0..0x80 => char::from(b),
+            _ => char::from_u32(u32::from(high[usize::from(b - 0x80)])).unwrap_or('\u{FFFD}'),
         })
         .collect()
 }
@@ -648,5 +638,12 @@ mod tests {
         );
         assert_eq!(decode(b"<?xml encoding='cp1252'?>\x80\x81"), "<?xml encoding='cp1252'?>€\u{FFFD}");
         assert_eq!(decode("\u{FEFF}<a/>".as_bytes()), "<a/>");
+        // Java's tables and aliases, case ignored; bytes Java has no character for become U+FFFD
+        assert_eq!(decode(b"<?xml encoding='Latin-9'?>\xa4\xbc"), "<?xml encoding='Latin-9'?>\u{20AC}\u{152}");
+        assert_eq!(decode(b"<?xml encoding='CP1250'?>\x8a\x98"), "<?xml encoding='CP1250'?>\u{160}\u{FFFD}");
+        assert_eq!(decode(b"<?xml encoding='koi8-r'?>\xc1"), "<?xml encoding='koi8-r'?>\u{430}");
+        assert_eq!(decode(b"<?xml encoding='ascii'?>\xe4"), "<?xml encoding='ascii'?>\u{FFFD}");
+        // multi-byte charsets are read as UTF-8
+        assert_eq!(decode("<?xml encoding='Shift_JIS'?>\u{e4}".as_bytes()), "<?xml encoding='Shift_JIS'?>\u{e4}");
     }
 }

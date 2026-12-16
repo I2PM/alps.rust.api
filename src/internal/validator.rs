@@ -612,7 +612,6 @@ fn local_name(iri: &str) -> &str {
     }
 }
 
-
 /// Whether a term is an IRI whose namespace (as Jena splits it) is that of Standard PASS or ALPS.
 fn in_pass_namespace(term: &RdfTerm) -> bool {
     term.is_iri() && PASS_NAMESPACES.contains(&jena_namespace(term.value()))
