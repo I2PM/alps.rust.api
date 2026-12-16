@@ -3,6 +3,7 @@
 use std::fmt;
 
 use crate::issues::LoadIssue;
+use crate::validation::ValidationReport;
 
 /// What can go wrong when loading, editing or saving a document.
 #[derive(Debug)]
@@ -29,6 +30,12 @@ pub enum Error {
     InvalidArgument(String),
     /// A read-only graph (a copy of a document's inferred graph) was to be changed.
     ReadOnly,
+    /// Saving was refused: validation before saving found errors, and the document's
+    /// [`ValidationOptions`](crate::ValidationOptions) reject saving with errors. Nothing was written.
+    ValidationFailed {
+        /// The report of the validation before saving.
+        report: ValidationReport,
+    },
 }
 
 impl Error {
@@ -56,6 +63,9 @@ impl fmt::Display for Error {
             Error::Io(e) => write!(f, "{e}"),
             Error::InvalidOperation(m) | Error::InvalidArgument(m) => f.write_str(m),
             Error::ReadOnly => f.write_str("This graph is read only"),
+            Error::ValidationFailed { report } => {
+                write!(f, "Not saved: validation found {} error(s)\n{report}", report.errors().len())
+            }
         }
     }
 }

@@ -45,6 +45,7 @@ mod issues;
 mod kinds;
 mod state;
 mod term;
+mod validation;
 
 /// Written by tools/generate.mjs from the ontologies and shapes in resources/, and left as written.
 mod generated {
@@ -66,6 +67,7 @@ mod internal {
     pub(crate) mod parsers;
     pub(crate) mod text;
     pub(crate) mod turtle_scan;
+    pub(crate) mod validator;
     pub(crate) mod writers;
     pub(crate) mod xml_literal;
 }
@@ -86,6 +88,7 @@ pub use issues::{
 pub use kinds::{AlpsTransitionType, BehaviorKind, ConditionKind, LayerKind, StateKind, SubjectKind, TransitionKind};
 pub use state::ViewType;
 pub use term::{RDF_LANG_STRING, RdfTerm, RdfTriple, TermKind, XSD_STRING};
+pub use validation::{Check, ReportListener, Severity, ValidationIssue, ValidationOptions, ValidationReport};
 
 #[cfg(test)]
 mod tests;

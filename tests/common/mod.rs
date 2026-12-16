@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 
 use alps_api::*;
 
-/// The files of the suite this library produces so far (phase 1: loading and reading).
-pub const IMPLEMENTED: &[&str] = &["load-issues.txt", "reading.txt"];
+/// The files of the suite this library produces so far (phase 1: loading and reading; phase 2: validation).
+pub const IMPLEMENTED: &[&str] = &["load-issues.txt", "reading.txt", "validation.txt"];
 
 /// The conformance suite: ALPS_CONFORMANCE, else alps.conformance next to this repository.
 pub fn suite() -> Option<PathBuf> {
@@ -39,7 +39,15 @@ pub fn document_files(doc: &PassDocument) -> Vec<(String, String)> {
         .load_issues()
         .iter()
         .map(|i| format!("{} {} {} | {}", i.kind().constant_name(), i.line(), i.occurrences(), one_line(&i.message())));
-    vec![("load-issues.txt".to_string(), text(issues)), ("reading.txt".to_string(), text(reading(doc)))]
+    let report = doc.validate();
+    let validation = report.issues().iter().map(|i| {
+        format!("{} {} {} | {}", i.severity().constant_name(), i.rule(), i.element_iri(), one_line(i.message()))
+    });
+    vec![
+        ("load-issues.txt".to_string(), text(issues)),
+        ("reading.txt".to_string(), text(reading(doc))),
+        ("validation.txt".to_string(), text(validation)),
+    ]
 }
 
 pub fn reading(doc: &PassDocument) -> Vec<String> {

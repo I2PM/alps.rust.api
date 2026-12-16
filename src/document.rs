@@ -7,10 +7,11 @@ use crate::element::{ElementView, PassElement, ProcessModel};
 use crate::error::{Error, Result};
 use crate::graph::PassGraph;
 use crate::internal::text::{js_trim_start, without_bom};
-use crate::internal::{iri_repair, literal_check, parsers, writers};
+use crate::internal::{iri_repair, literal_check, parsers, validator, writers};
 use crate::issues::{IriHandling, Links, LoadIssue, LoadOptions, ParseOptions, RdfFormat, SaveOptions};
 use crate::state::{State, any};
 use crate::term::RdfTerm;
+use crate::validation::{ValidationOptions, ValidationReport};
 use crate::vocabulary::{alps, standard_pass as sp};
 
 const OWL: &str = "http://www.w3.org/2002/07/owl#";
@@ -22,6 +23,14 @@ struct Shared {
     load_issues: Vec<LoadIssue>,
     prefixes: Vec<(String, String)>,
     state: Mutex<State>,
+    /// The validation options and the last validation. Locked after `state` when both are needed, never before.
+    validation: Mutex<Validation>,
+}
+
+/// The document's validation options, and its last validation with the revision it was made at and its options.
+struct Validation {
+    options: ValidationOptions,
+    last: Option<(ValidationReport, u64, ValidationOptions)>,
 }
 
 /// A PASS document: an RDF graph holding process models and their elements.
@@ -65,12 +74,19 @@ impl PassDocument {
         ];
         prefixes.extend(extra_prefixes);
         let state = State::new(raw, base_iri.clone());
-        PassDocument { shared: Arc::new(Shared { base_iri, load_issues, prefixes, state: Mutex::new(state) }) }
+        let validation = Mutex::new(Validation { options: ValidationOptions::defaults(), last: None });
+        PassDocument {
+            shared: Arc::new(Shared { base_iri, load_issues, prefixes, state: Mutex::new(state), validation }),
+        }
     }
 
     /// Locks the document for one operation of the library (never for user code).
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
         self.shared.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn validation(&self) -> MutexGuard<'_, Validation> {
+        self.shared.validation.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether two handles are of the same document.
@@ -114,6 +130,7 @@ impl PassDocument {
             format: None,
             iri_handling: options.iri_handling,
             on_issue: options.on_issue.clone(),
+            validation: options.validation.clone(),
         };
         Self::parse_any(Some(&data), None, &parse)
     }
@@ -188,7 +205,17 @@ impl PassDocument {
             .collect();
         crate::internal::text::sort_ordinal(&mut declared);
         let doc_base = declared.first().map_or(base_iri.clone(), |s| s.to_string());
-        Ok(PassDocument::new(raw, doc_base, issues, Vec::new()))
+        let doc = PassDocument::new(raw, doc_base, issues, Vec::new());
+        if let Some(validation) = &options.validation {
+            doc.set_validation_options(validation.clone());
+            if validation.validate_on_load() && validation.enabled() {
+                let report = doc.validate();
+                if let Some(on_report) = validation.on_report() {
+                    on_report(&report);
+                }
+            }
+        }
+        Ok(doc)
     }
 
     // ---------------------------------------------------------------- reading
@@ -290,6 +317,68 @@ impl PassDocument {
         Ok(ProcessModel::wrap(PassElement::new(self.clone(), node)))
     }
 
+    // ---------------------------------------------------------------- validation
+
+    /// Which checks [`validate`](Self::validate) runs, and whether validation runs on load and save.
+    pub fn validation_options(&self) -> ValidationOptions {
+        self.validation().options.clone()
+    }
+
+    /// Sets which checks [`validate`](Self::validate) runs, and whether validation runs on load and save.
+    pub fn set_validation_options(&self, options: ValidationOptions) {
+        self.validation().options = options;
+    }
+
+    /// Checks the document with its [`validation_options`](Self::validation_options) and returns what was found;
+    /// never changes it. See [`validate_with`](Self::validate_with).
+    pub fn validate(&self) -> ValidationReport {
+        let options = self.validation_options();
+        self.validate_with(&options)
+    }
+
+    /// Checks the document with the given options and returns what was found; never changes it. While the document
+    /// is unchanged (see [`revision`](Self::revision)), validating again with options that run the same checks, rules
+    /// and minimum severity returns the previous report.
+    pub fn validate_with(&self, options: &ValidationOptions) -> ValidationReport {
+        let state = self.lock();
+        let revision = state.raw().version();
+        let reused = {
+            let validation = self.validation();
+            validation
+                .last
+                .as_ref()
+                .filter(|(_, at, with)| *at == revision && options.same_checks(with))
+                .map(|(report, _, _)| report.clone())
+        };
+        if let Some(report) = reused {
+            drop(state);
+            log::debug!("Validation reused: the document has not changed since it was validated with these checks");
+            return report;
+        }
+        let started = std::time::Instant::now();
+        let report = validator::validate(&state, options);
+        self.validation().last = Some((report.clone(), revision, options.clone()));
+        drop(state);
+        log::debug!(
+            "Validated in {} ms: {} error(s), {} warning(s), {} finding(s) in all",
+            started.elapsed().as_millis(),
+            report.errors().len(),
+            report.warnings().len(),
+            report.issues().len()
+        );
+        report
+    }
+
+    /// The report of the last validation, if the document has not changed since (see [`revision`](Self::revision));
+    /// `None` if it was never validated or has changed. Lets a later step (such as a model check) skip validating
+    /// again.
+    pub fn current_validation(&self) -> Option<ValidationReport> {
+        let state = self.lock();
+        let revision = state.raw().version();
+        let validation = self.validation();
+        validation.last.as_ref().filter(|(_, at, _)| *at == revision).map(|(report, _, _)| report.clone())
+    }
+
     // ---------------------------------------------------------------- saving
 
     /// The document in a format. [`Links::BothDirections`] writes links in both directions, [`Links::AsStated`]
@@ -307,11 +396,15 @@ impl PassDocument {
 
     /// Saves the document as UTF-8, in the format the file name suggests, with links in both directions. The text
     /// is produced first, so a failure leaves an existing file intact.
+    ///
+    /// With the document's [`validation_options`](Self::validation_options), it is validated first and, with
+    /// [`ValidationOptions::reject_save_with_errors`], not saved if it has errors ([`Error::ValidationFailed`]).
     pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
         self.save_with(path, &SaveOptions::default())
     }
 
-    /// Saves the document as UTF-8 with options (format, directions of links). See [`save`](Self::save).
+    /// Saves the document as UTF-8 with options (format, directions of links). See [`save`](Self::save); fails with
+    /// [`Error::ValidationFailed`] if validation before saving found errors and the validation options reject them.
     pub fn save_with(&self, path: impl AsRef<Path>, options: &SaveOptions) -> Result<()> {
         let path = path.as_ref();
         let format = match options.format {
@@ -320,6 +413,16 @@ impl PassDocument {
                 Error::InvalidArgument(format!("Cannot tell the format from the file name: {}", path.display()))
             })?,
         };
+        let validation = self.validation_options();
+        if validation.validate_on_save() && validation.enabled() {
+            let report = self.validate();
+            if let Some(on_report) = validation.on_report() {
+                on_report(&report);
+            }
+            if validation.reject_save_with_errors() && !report.conforms() {
+                return Err(Error::ValidationFailed { report });
+            }
+        }
         let text = self.serialize(format, options.links);
         std::fs::write(path, text)?;
         Ok(())

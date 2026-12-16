@@ -3,6 +3,8 @@
 use std::fmt;
 use std::sync::Arc;
 
+use crate::validation::ValidationOptions;
+
 /// RDF serializations the library reads and writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RdfFormat {
@@ -185,6 +187,10 @@ pub struct LoadOptions {
     pub iri_handling: IriHandling,
     /// Told about every load issue as it is found.
     pub on_issue: Option<IssueListener>,
+    /// The document's validation options (`None`: [`ValidationOptions::defaults`]); with
+    /// [`ValidationOptions::validate_on_load`] the document is validated right after loading and the report goes to
+    /// [`ValidationOptions::on_report`].
+    pub validation: Option<ValidationOptions>,
 }
 
 impl LoadOptions {
@@ -204,6 +210,12 @@ impl LoadOptions {
         self.on_issue = Some(Arc::new(listener));
         self
     }
+
+    /// With these validation options for the document (see [`ValidationOptions::validate_on_load`]).
+    pub fn validation(mut self, options: ValidationOptions) -> Self {
+        self.validation = Some(options);
+        self
+    }
 }
 
 impl fmt::Debug for LoadOptions {
@@ -211,6 +223,7 @@ impl fmt::Debug for LoadOptions {
         f.debug_struct("LoadOptions")
             .field("iri_handling", &self.iri_handling)
             .field("on_issue", &self.on_issue.is_some())
+            .field("validation", &self.validation)
             .finish()
     }
 }
@@ -236,6 +249,10 @@ pub struct ParseOptions {
     pub iri_handling: IriHandling,
     /// Told about every load issue as it is found.
     pub on_issue: Option<IssueListener>,
+    /// The document's validation options (`None`: [`ValidationOptions::defaults`]); with
+    /// [`ValidationOptions::validate_on_load`] the document is validated right after loading and the report goes to
+    /// [`ValidationOptions::on_report`].
+    pub validation: Option<ValidationOptions>,
 }
 
 impl ParseOptions {
@@ -273,6 +290,12 @@ impl ParseOptions {
         self.on_issue = Some(Arc::new(listener));
         self
     }
+
+    /// With these validation options for the document (see [`ValidationOptions::validate_on_load`]).
+    pub fn validation(mut self, options: ValidationOptions) -> Self {
+        self.validation = Some(options);
+        self
+    }
 }
 
 impl fmt::Debug for ParseOptions {
@@ -283,6 +306,7 @@ impl fmt::Debug for ParseOptions {
             .field("name", &self.name)
             .field("iri_handling", &self.iri_handling)
             .field("on_issue", &self.on_issue.is_some())
+            .field("validation", &self.validation)
             .finish()
     }
 }

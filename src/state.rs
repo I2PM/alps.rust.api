@@ -133,6 +133,11 @@ impl State {
         &self.inferred
     }
 
+    /// The class and property hierarchies of the ontologies and the document.
+    pub(crate) fn hierarchy(&self) -> &Hierarchy {
+        &self.hierarchy
+    }
+
     // ---------------------------------------------------------------- changes
 
     /// Everything is computed again: after hierarchy statements, and after direct changes of the raw graph.
