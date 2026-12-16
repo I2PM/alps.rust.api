@@ -46,12 +46,17 @@ pub(crate) fn parse(text: &str, format: RdfFormat, base_iri: &str) -> Result<Par
                     triples.push(convert.triple(t.subject, t.predicate.as_str(), t.object));
                 }
             }
-            // the reference names the line where the (first) invalid literal starts
-            let invalid: HashSet<&str> = triples
-                .iter()
-                .filter(|q| q.object.is_literal() && !is_valid(&q.object))
-                .map(|q| q.object.value())
-                .collect();
+            // Turtle: the reference names the line where the (first) invalid literal starts; its N-Triples parser
+            // names no line, so the line is searched in the text (literal_check)
+            let invalid: HashSet<&str> = if format == RdfFormat::NTriples {
+                HashSet::new()
+            } else {
+                triples
+                    .iter()
+                    .filter(|q| q.object.is_literal() && !is_valid(&q.object))
+                    .map(|q| q.object.value())
+                    .collect()
+            };
             for token in tokens.iter().filter(|t| t.typed) {
                 if invalid.contains(token.value.as_str()) {
                     literal_lines.entry(token.value.clone()).or_insert(token.line);
