@@ -215,7 +215,8 @@ does not hold the labels of the category classes.
   their comments, IRIs split into namespace and local name as Jena splits them, only the default graph of JSON-LD,
   Turtle IRIs with characters such as `|` or `{`, and the line numbers of invalid literals from where Jena's parser
   reports them.
-- Written as the reference writes: IRIs in N-Triples and Turtle escaped as Jena escapes them (`\u007C`), and RDF/XML
+- Written as the reference writes: IRIs and strings in N-Triples and Turtle escaped as Jena escapes them (`\u007C`,
+  `\uFFFD`), and RDF/XML
   refused (`Error::Unwritable`) where Jena cannot write it either, such as a property `http://example.org/props/9`
   that has no XML name; `doc.serialize` therefore returns a `Result`.
 - `standard_pass` and `alps`: the IRIs of all ontology terms, named as in the other libraries

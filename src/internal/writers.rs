@@ -66,6 +66,8 @@ fn escape_iri(iri: &str) -> String {
     out
 }
 
+/// A string in N-Triples and Turtle, escaped as the reference (Jena) escapes it: `\"`, `\\`, `\n`, `\r`, `\t`, `\f`
+/// and `\uFFFD`; every other character (also other control characters) as it is.
 fn escape_string(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     for c in value.chars() {
@@ -75,9 +77,8 @@ fn escape_string(value: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 || c == '\u{7f}' => {
-                let _ = write!(out, "\\u{:04X}", c as u32);
-            }
+            '\u{C}' => out.push_str("\\f"),
+            '\u{FFFD}' => out.push_str("\\uFFFD"),
             c => out.push(c),
         }
     }
@@ -397,6 +398,14 @@ mod tests {
         assert_eq!(unwritable_iri("http://ex.org/a|b"), "<http://ex.org/a|b> : Bad character in IRI: '|' (U+007C)");
         assert_eq!(unwritable_iri("urn:x:a"), "Not an RDF IRI: <urn:x:a>");
         assert!(!is_rdf_iri("urn:x-props:a") && !is_rdf_iri("http:x") && is_rdf_iri("file:///C:/a%20b/x.owl"));
+    }
+
+    #[test]
+    fn escapes_strings_as_the_reference() {
+        assert_eq!(
+            escape_string("a\"\\\n\r\t\u{C}\u{8}\u{1}\u{7F}\u{FFFD}\u{FFFE}é"),
+            "a\\\"\\\\\\n\\r\\t\\f\u{8}\u{1}\u{7F}\\uFFFD\u{FFFE}é"
+        );
     }
 
     #[test]

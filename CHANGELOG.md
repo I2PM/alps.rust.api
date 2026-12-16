@@ -42,8 +42,9 @@ Read and written as the reference (Apache Jena) reads and writes, found with the
   JSON-LD leaves out values whose tag is not a well-formed RFC 5646 tag, as the reference's JSON-LD processor does.
 - Only the default graph of JSON-LD, Turtle IRIs with characters such as `|` or `{`,
   and the lines of invalid literals where Jena's parsers report them (searched in the text for N-Triples).
-- IRIs in N-Triples and Turtle are escaped as Jena escapes them (`\u007C` for `|`, and so on), so each statement is
-  written as the reference writes it.
+- IRIs and strings in N-Triples and Turtle are escaped as Jena escapes them (`\u007C` for `|` in an IRI, `\f` and
+  `\uFFFD` in a string, other control characters as they are), so each statement is written as the reference writes
+  it.
 - RDF/XML that Jena cannot write is refused instead of written unreadable: `doc.serialize` returns a `Result`, and
   saving fails with `Error::Unwritable`, for example for a property `http://example.org/props/9` (no XML name) or
   `urn:x-props:limit-5` (whose namespace `urn:x-props:` is no IRI Jena accepts), or an IRI with a `|`.
