@@ -14,8 +14,10 @@ of the reference on the shared conformance suite (every file of its 42 models an
 
 ```toml
 [dependencies]
-alps-api = "1.1.1"
+alps-api = { git = "https://github.com/I2PM/alps.rust.api", tag = "v1.1.1" }
 ```
+
+(Once the crate is on crates.io, `alps-api = "1.1.1"` is enough.)
 
 ## Quick start
 
