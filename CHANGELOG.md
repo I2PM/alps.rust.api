@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.1 (unreleased)
+## 1.1.1 (2026-12-16)
 
 The first release of `alps-api`, the Rust counterpart of [alps.java.api](https://github.com/I2PM/alps.java.api) 1.1.1
 (the reference). The version follows the reference: on the shared conformance suite,
