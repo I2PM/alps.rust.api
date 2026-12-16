@@ -111,7 +111,7 @@ fn creates_edits_and_saves_in_every_format() -> Result<()> {
     );
     let raw = doc.raw_graph();
     for format in [RdfFormat::Turtle, RdfFormat::NTriples, RdfFormat::RdfXml, RdfFormat::JsonLd] {
-        let text = doc.serialize(format, Links::AsStated);
+        let text = doc.serialize(format, Links::AsStated)?;
         let again = PassDocument::parse(&text, &ParseOptions::new().format(format).base_iri("http://example.org/new"))?;
         let what = format!("{format:?}");
         assert_eq!(again.len(), doc.len(), "{what}");
@@ -126,7 +126,7 @@ fn creates_edits_and_saves_in_every_format() -> Result<()> {
         assert_eq!(common::reading(&again), common::reading(&doc), "{what}");
     }
     let both = PassDocument::parse(
-        &doc.serialize(RdfFormat::Turtle, Links::BothDirections),
+        &doc.serialize(RdfFormat::Turtle, Links::BothDirections)?,
         &ParseOptions::new().format(RdfFormat::Turtle),
     )?;
     assert!(both.len() > doc.len(), "both directions add the reverse links");
@@ -168,7 +168,25 @@ fn suite_models_read_the_same_after_saving() -> Result<()> {
         let reading = common::reading(&doc);
         for format in [RdfFormat::Turtle, RdfFormat::NTriples, RdfFormat::RdfXml, RdfFormat::JsonLd] {
             for links in [Links::AsStated, Links::BothDirections] {
-                let text = doc.serialize(format, links);
+                // where the reference cannot save, or cannot read what it saved, neither can this library
+                let text = match doc.serialize(format, links) {
+                    Ok(text) => text,
+                    Err(e) if model.ends_with("literal-property-names.ttl") && format == RdfFormat::RdfXml => {
+                        assert!(matches!(e, Error::Unwritable { .. }), "{model}: {e}");
+                        continue;
+                    }
+                    Err(e) => panic!("{model} {format:?}: {e}"),
+                };
+                if model.ends_with("language-tags.owl") {
+                    // a tag such as en_US is written as it is: Turtle and N-Triples cannot read it, and JSON-LD leaves
+                    // out values with tags that are not well-formed (as the reference does)
+                    if matches!(format, RdfFormat::Turtle | RdfFormat::NTriples) {
+                        assert!(PassDocument::parse(&text, &ParseOptions::new().format(format)).is_err());
+                    }
+                    if format != RdfFormat::RdfXml {
+                        continue;
+                    }
+                }
                 let again = PassDocument::parse(&text, &ParseOptions::new().format(format).base_iri(doc.base_iri()))
                     .unwrap_or_else(|e| panic!("{model} {format:?}: {e}"));
                 assert_eq!(common::reading(&again), reading, "{model} {format:?} {links:?}");
@@ -189,7 +207,7 @@ fn suite_models_read_the_same_after_saving() -> Result<()> {
                 }
                 // saving again gives the same text (blank nodes get new labels, so their order may change)
                 if !text.contains("_:") && !text.contains("nodeID") {
-                    assert_eq!(again.serialize(format, links), text, "{model} {format:?} {links:?}");
+                    assert_eq!(again.serialize(format, links)?, text, "{model} {format:?} {links:?}");
                 }
             }
         }
@@ -402,7 +420,7 @@ fn reads_xml_literals_as_the_reference() {
     ]
     .join("\r\n");
     let doc = PassDocument::parse(&xml, &ParseOptions::new().format(RdfFormat::RdfXml)).expect("RDF/XML");
-    let nt = doc.serialize(RdfFormat::NTriples, Links::AsStated);
+    let nt = doc.serialize(RdfFormat::NTriples, Links::AsStated).expect("N-Triples");
     let literal = |p: &str| {
         let prefix = format!("<http://ex.org/b> <http://p/{p}> \"");
         let line = nt.lines().find(|l| l.starts_with(&prefix)).unwrap_or_else(|| panic!("no {p} in\n{nt}"));
@@ -428,4 +446,33 @@ fn reads_xml_literals_as_the_reference() {
     assert!(nt.contains(
         r#"<http://www.w3.org/1999/02/22-rdf-syntax-ns#object> "<d xmlns=\"http://d/\"></d><!-- reified -->""#
     ));
+}
+
+/// RDF/XML that could not be read back is refused, as the reference refuses it (Java: "Could not write the
+/// document as RDF_XML: Not an RDF IRI: <urn:x-props:>"); the other formats write such properties.
+#[test]
+fn refuses_rdf_xml_for_properties_without_an_xml_name() -> Result<()> {
+    let ttl = "<http://ex.org/s> <http://example.org/props/9> \"four\" ; <urn:x-props:limit-5> \"five\" .";
+    let doc = PassDocument::parse(ttl, &ParseOptions::new().format(RdfFormat::Turtle))?;
+    match doc.serialize(RdfFormat::RdfXml, Links::AsStated) {
+        Err(e @ Error::Unwritable { .. }) => {
+            assert_eq!(e.to_string(), "Could not write the document as RDF_XML: Not an RDF IRI: <urn:x-props:>")
+        }
+        other => panic!("not refused: {other:?}"),
+    }
+    let path = std::env::temp_dir().join(format!("alps-unwritable-{}.owl", std::process::id()));
+    assert!(matches!(doc.save(&path), Err(Error::Unwritable { .. })));
+    assert!(!path.exists(), "nothing written");
+    let doc = PassDocument::parse(
+        "<http://ex.org/s> <http://example.org/props/9> \"four\" .",
+        &ParseOptions::new().format(RdfFormat::Turtle),
+    )?;
+    let e = doc.serialize(RdfFormat::RdfXml, Links::AsStated).expect_err("refused");
+    assert_eq!(e.to_string(), "Could not write the document as RDF_XML: http://example.org/props/9");
+    for format in [RdfFormat::Turtle, RdfFormat::NTriples, RdfFormat::JsonLd] {
+        let text = doc.serialize(format, Links::AsStated)?;
+        let again = PassDocument::parse(&text, &ParseOptions::new().format(format))?;
+        assert_eq!(again.len(), doc.len(), "{format:?}");
+    }
+    Ok(())
 }

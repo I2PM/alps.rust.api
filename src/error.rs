@@ -20,6 +20,13 @@ pub enum Error {
         /// The invalid IRIs, as [`LoadIssueKind::IriInvalid`](crate::LoadIssueKind::IriInvalid) issues.
         issues: Vec<LoadIssue>,
     },
+    /// The document cannot be written in the format, where the reference cannot write it either: in RDF/XML, a
+    /// property whose IRI cannot be split into a namespace and an XML name (such as `http://example.org/props/9`,
+    /// or `urn:x-props:limit-5`, whose namespace `urn:x-props:` is no IRI Jena accepts). Nothing was written.
+    Unwritable {
+        /// What is wrong, as in the other PASS libraries (`Could not write the document as RDF_XML: ...`).
+        message: String,
+    },
     /// Reading or writing a file failed.
     Io(std::io::Error),
     /// The operation is not possible in the model's current state (an element that already exists, a state that
@@ -52,7 +59,7 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Unreadable { message } => f.write_str(message),
+            Error::Unreadable { message } | Error::Unwritable { message } => f.write_str(message),
             Error::InvalidIris { issues } => {
                 f.write_str("Invalid IRIs (strict mode):")?;
                 for issue in issues {

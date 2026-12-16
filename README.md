@@ -51,7 +51,7 @@ fn main() -> alps_api::Result<()> {
     );
 
     doc.save("out.owl")?; // links in both directions
-    println!("{}", doc.serialize(RdfFormat::Turtle, Links::AsStated)); // exactly the statements
+    println!("{}", doc.serialize(RdfFormat::Turtle, Links::AsStated)?); // exactly the statements
     Ok(())
 }
 ```

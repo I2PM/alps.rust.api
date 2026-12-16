@@ -45,7 +45,7 @@ fn every_scenario_saves_the_expected_statements() {
         for (links, suffix) in [(Links::AsStated, "as-stated"), (Links::BothDirections, "both-directions")] {
             let path = suite.join("expected").join("scenarios").join(format!("{scenario}.{suffix}.nt"));
             let expected = common::statements(&std::fs::read_to_string(path).expect("expected statements"));
-            let actual = common::statements(&doc.serialize(RdfFormat::NTriples, links));
+            let actual = common::statements(&doc.serialize(RdfFormat::NTriples, links).expect("N-Triples"));
             let mut not_expected: Vec<&String> = actual.difference(&expected).collect();
             let mut missing: Vec<&String> = expected.difference(&actual).collect();
             not_expected.sort();

@@ -6,22 +6,23 @@ use std::fmt::Write;
 
 use crate::graph::PassGraph;
 use crate::internal::inference::RDF_TYPE;
-use crate::internal::text::{cmp_ordinal, json_quote};
+use crate::internal::text::{cmp_ordinal, jena_split, json_quote};
 use crate::issues::RdfFormat;
 use crate::term::{RdfTerm, RdfTriple, TermKind, XSD_STRING};
 
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 
-/// Writes a graph in a format.
-pub(crate) fn write(graph: &PassGraph, format: RdfFormat, prefixes: &[(String, String)]) -> String {
+/// Writes a graph in a format. Fails (with the reason) where the reference fails: RDF/XML with a property whose IRI
+/// cannot be written as a namespace and an XML name.
+pub(crate) fn write(graph: &PassGraph, format: RdfFormat, prefixes: &[(String, String)]) -> Result<String, String> {
     let triples = sorted(graph.triples());
     let mut blanks = BlankLabels::default();
-    match format {
+    Ok(match format {
         RdfFormat::NTriples => n_triples(&triples, &mut blanks),
         RdfFormat::Turtle => turtle(&triples, prefixes, &mut blanks),
         RdfFormat::JsonLd => json_ld(&triples, &mut blanks),
-        RdfFormat::RdfXml => rdf_xml(&triples, prefixes, &mut blanks),
-    }
+        RdfFormat::RdfXml => rdf_xml(&triples, prefixes, &mut blanks)?,
+    })
 }
 
 /// A term in N-Triples syntax.
@@ -211,26 +212,58 @@ fn json_ld(triples: &[RdfTriple], blanks: &mut BlankLabels) -> String {
 
 // ---------------------------------------------------------------- RDF/XML
 
-/// `^[A-Za-z_][A-Za-z0-9_.-]*$`
-fn is_xml_local(s: &str) -> bool {
-    let mut chars = s.chars();
-    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+/// Why a property IRI cannot be an RDF/XML element name, as the reference (Jena's RDF/XML writer) finds it: the
+/// namespace (split as Jena splits IRIs) must be an IRI Jena accepts, and the local name must not be empty.
+fn unwritable_property(iri: &str) -> Option<String> {
+    let cut = jena_split(iri);
+    let namespace = &iri[..cut];
+    if !is_rdf_iri(namespace) {
+        return Some(format!("Not an RDF IRI: <{namespace}>"));
+    }
+    (cut == iri.len()).then(|| iri.to_string())
 }
 
-/// The leftmost match of `[A-Za-z_][A-Za-z0-9_.-]*$`, or "".
-fn xml_local_tail(s: &str) -> &str {
-    let valid = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-');
-    let start = s.char_indices().rev().take_while(|&(_, c)| valid(c)).last().map_or(s.len(), |(i, _)| i);
-    let suffix = &s[start..];
-    match suffix.find(|c: char| c.is_ascii_alphabetic() || c == '_') {
-        Some(i) => &suffix[i..],
-        None => "",
+/// Whether Jena accepts an IRI as a namespace, for the checks that matter for namespaces split from property IRIs:
+/// a scheme, no characters that are never allowed and no incomplete %-escapes; `http(s):` with an authority; `urn:`
+/// (in lower case) with a namespace identifier of RFC 8141 (2 to 32 letters, digits or '-', not at the ends, not
+/// starting with `x-`) and a ':' after it.
+fn is_rdf_iri(iri: &str) -> bool {
+    let Some(colon) = iri.find(':') else { return false };
+    let scheme = &iri[..colon];
+    let rest = &iri[colon + 1..];
+    let scheme_ok = scheme.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+        && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
+    if !scheme_ok || iri.chars().any(|c| c <= ' ' || "<>\"{}|\\^`".contains(c)) {
+        return false;
     }
+    let b = iri.as_bytes();
+    for (i, &c) in b.iter().enumerate() {
+        if c == b'%' && !(i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit()) {
+            return false;
+        }
+    }
+    if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+        return rest.starts_with("//");
+    }
+    if scheme.eq_ignore_ascii_case("urn") {
+        let Some((nid, _)) = rest.split_once(':') else { return false };
+        return scheme == "urn"
+            && (2..=32).contains(&nid.len())
+            && nid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !nid.starts_with('-')
+            && !nid.ends_with('-')
+            && !nid.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("x-"));
+    }
+    true
 }
 
 /// A plain RDF/XML serialization: one rdf:Description per subject, properties as elements.
-fn rdf_xml(triples: &[RdfTriple], prefixes: &[(String, String)], blanks: &mut BlankLabels) -> String {
+fn rdf_xml(triples: &[RdfTriple], prefixes: &[(String, String)], blanks: &mut BlankLabels) -> Result<String, String> {
+    // as the reference: the namespaces are checked first, then the local names
+    let problems: Vec<String> = triples.iter().filter_map(|q| unwritable_property(q.predicate.value())).collect();
+    if let Some(p) = problems.iter().find(|p| p.starts_with("Not an RDF IRI")).or(problems.first()) {
+        return Err(p.clone());
+    }
     let mut namespaces: HashMap<String, String> = HashMap::new();
     namespaces.insert(RDF_NS.to_string(), "rdf".to_string());
     let mut order = vec![RDF_NS.to_string()];
@@ -241,14 +274,9 @@ fn rdf_xml(triples: &[RdfTriple], prefixes: &[(String, String)], blanks: &mut Bl
         }
     }
     let mut qname = |iri: &str| -> (String, String) {
-        let cut = iri.rfind(['#', '/']).map_or(0, |i| i + 1);
-        let (mut ns, mut local) = (&iri[..cut], &iri[cut..]);
-        if !is_xml_local(local) {
-            // the local part must be an XML name: move characters that are not into the namespace
-            let tail = xml_local_tail(local);
-            ns = &iri[..iri.len() - tail.len()];
-            local = tail;
-        }
+        // split as the reference splits: the local name is an XML name
+        let cut = jena_split(iri);
+        let (ns, local) = (&iri[..cut], &iri[cut..]);
         let prefix = match namespaces.get(ns) {
             Some(p) => p.clone(),
             None => {
@@ -295,7 +323,7 @@ fn rdf_xml(triples: &[RdfTriple], prefixes: &[(String, String)], blanks: &mut Bl
         body.push_str("  </rdf:Description>\n");
     }
     let decls: Vec<String> = order.iter().map(|ns| format!("    xmlns:{}=\"{}\"", namespaces[ns], esc(ns))).collect();
-    format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<rdf:RDF\n{}>\n{body}</rdf:RDF>\n", decls.join("\n"))
+    Ok(format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<rdf:RDF\n{}>\n{body}</rdf:RDF>\n", decls.join("\n")))
 }
 
 fn esc(s: &str) -> String {
@@ -307,10 +335,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn splits_names_for_xml() {
-        assert_eq!(xml_local_tail("123abc"), "abc");
-        assert_eq!(xml_local_tail("a b"), "b");
-        assert_eq!(xml_local_tail("a%20"), "");
-        assert_eq!(xml_local_tail("x.1-y"), "x.1-y");
+    fn refuses_property_iris_as_the_reference() {
+        // Jena's IRIs.checkEx and its RDF/XML writer, checked with Java
+        for ok in [
+            "http://e/p#a",
+            "http://example.org/props#1value",
+            "http://example.org/props#max%20count",
+            "urn:isbn:limit",
+            "urn:ab:c",
+            "urn:a-b:x",
+            "foo:bar",
+            "mailto:me",
+            "http://e.org/%41x",
+        ] {
+            assert_eq!(unwritable_property(ok), None, "{ok}");
+        }
+        for (bad, why) in [
+            ("http://example.org/props/9", "http://example.org/props/9"),
+            ("tag:x:", "tag:x:"),
+            ("urn:x-props:limit-5", "Not an RDF IRI: <urn:x-props:>"),
+            ("urn:x:a:limit", "Not an RDF IRI: <urn:x:a:>"),
+            ("urn:a", "Not an RDF IRI: <urn:>"),
+            ("URN:ab:c", "Not an RDF IRI: <URN:ab:>"),
+            ("http:x", "Not an RDF IRI: <http:>"),
+            ("http://e.org/a#b%2", "Not an RDF IRI: <http://e.org/a#b%2>"),
+        ] {
+            assert_eq!(unwritable_property(bad).as_deref(), Some(why), "{bad}");
+        }
     }
 }

@@ -382,8 +382,9 @@ impl PassDocument {
     // ---------------------------------------------------------------- saving
 
     /// The document in a format. [`Links::BothDirections`] writes links in both directions, [`Links::AsStated`]
-    /// exactly the document's statements.
-    pub fn serialize(&self, format: RdfFormat, links: Links) -> String {
+    /// exactly the document's statements. Fails with [`Error::Unwritable`] where the reference cannot write the
+    /// document either (RDF/XML with a property IRI that has no XML name, see there); the other formats never fail.
+    pub fn serialize(&self, format: RdfFormat, links: Links) -> Result<String> {
         let graph = {
             let state = self.lock();
             match links {
@@ -391,7 +392,9 @@ impl PassDocument {
                 Links::AsStated => state.raw().clone(),
             }
         };
-        writers::write(&graph, format, &self.shared.prefixes)
+        writers::write(&graph, format, &self.shared.prefixes).map_err(|m| Error::Unwritable {
+            message: format!("Could not write the document as {}: {m}", format.constant_name()),
+        })
     }
 
     /// Saves the document as UTF-8, in the format the file name suggests, with links in both directions. The text
@@ -423,7 +426,7 @@ impl PassDocument {
                 return Err(Error::ValidationFailed { report });
             }
         }
-        let text = self.serialize(format, options.links);
+        let text = self.serialize(format, options.links)?;
         std::fs::write(path, text)?;
         Ok(())
     }
