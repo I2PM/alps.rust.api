@@ -1,0 +1,293 @@
+//! The API as an application uses it (a port of the reading, editing and saving part of alps.net.api's ApiTests). That
+//! the results equal the other libraries' is checked by the conformance tests.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+
+use alps_api::*;
+
+const TTL: &str = r#"
+@prefix pass: <http://www.i2pm.net/standard-pass-ont#> .
+<http://example.org/m#M> a pass:PASSProcessModel ; pass:contains <http://example.org/m#S> .
+<http://example.org/m#S> a pass:FullySpecifiedSubject ; pass:hasModelComponentID "S" ;
+    pass:containsBaseBehavior <http://example.org/m#B> .
+<http://example.org/m#B> a pass:SubjectBaseBehavior ; pass:contains <http://example.org/m#A>, <http://example.org/m#E> .
+<http://example.org/m#A> a pass:DoState ; pass:hasModelComponentID "A" .
+<http://example.org/m#E> a pass:DoState, pass:EndState ; pass:hasModelComponentID "E" .
+<http://example.org/m#T> a pass:DoTransition ; pass:hasSourceState <http://example.org/m#A> ;
+    pass:hasTargetState <http://example.org/m#E> ; pass:belongsTo <http://example.org/m#B> .
+"#;
+
+fn parse_ttl() -> PassDocument {
+    PassDocument::parse(TTL, &ParseOptions::new().format(RdfFormat::Turtle)).expect("Turtle")
+}
+
+fn by_id<T: ElementView>(doc: &PassDocument, id: &str) -> T {
+    doc.element_by_id(id).and_then(|e| e.cast::<T>()).unwrap_or_else(|| panic!("no element {id} of that kind"))
+}
+
+#[test]
+fn parses_text_and_reads_links_from_both_ends() {
+    let doc = parse_ttl();
+    assert!(doc.element_by_id("S").unwrap().cast::<Subject>().is_some());
+    let a: State = by_id(&doc, "A");
+    let out: Vec<String> = a.outgoing_transitions().iter().map(|t| t.iri().to_string()).collect();
+    assert_eq!(out, ["http://example.org/m#T"]);
+    assert_eq!(a.kind(), StateKind::Do);
+    assert_eq!(a.kind().constant_name(), "DO");
+    assert!(by_id::<State>(&doc, "E").is_end_state());
+    assert!(a.has_type(standard_pass::State));
+    let t = doc.element("http://example.org/m#T").unwrap().cast::<Transition>().unwrap();
+    assert_eq!(t.source(), Some(a.clone()));
+    assert_eq!(t.behavior().map(|b| b.iri().to_string()).as_deref(), Some("http://example.org/m#B"));
+    assert_eq!(
+        t.behavior().and_then(|b| b.subject()).map(|s| s.iri().to_string()).as_deref(),
+        Some("http://example.org/m#S")
+    );
+    assert_eq!(doc.process_models().len(), 1);
+    assert_eq!(doc.process_models()[0].subjects()[0].base_behavior().map(|b| b.kind()), Some(BehaviorKind::Base));
+    assert_eq!(doc.elements_of::<State>().len(), 2);
+    assert_eq!(a.view_type(), ViewType::State);
+    assert_eq!(a.to_string(), "State(http://example.org/m#A)");
+    assert_eq!(a.as_element().to_string(), "State(http://example.org/m#A)");
+}
+
+#[test]
+fn refuses_invalid_iris_in_strict_mode_and_repairs_them_otherwise() {
+    let xml = r#"<?xml version="1.0"?><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+      xmlns:pass="http://www.i2pm.net/standard-pass-ont#"><pass:PASSProcessModel rdf:about="http://example.org/SID 1#M"/></rdf:RDF>"#;
+    match PassDocument::parse(xml, &ParseOptions::new().iri_handling(IriHandling::Strict)) {
+        Err(Error::InvalidIris { issues }) => {
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].kind(), LoadIssueKind::IriInvalid);
+        }
+        other => panic!("expected InvalidIris, got {other:?}"),
+    }
+    let reported = Arc::new(Mutex::new(Vec::new()));
+    let sink = reported.clone();
+    let doc =
+        PassDocument::parse(xml, &ParseOptions::new().on_issue(move |i| sink.lock().unwrap().push(i.clone()))).unwrap();
+    let models: Vec<String> = doc.process_models().iter().map(|m| m.iri().to_string()).collect();
+    assert_eq!(models, ["http://example.org/SID%201#M"]);
+    assert_eq!(doc.load_issues().len(), 1);
+    assert_eq!(reported.lock().unwrap().len(), 1);
+    assert_eq!(
+        doc.load_issues()[0].to_string(),
+        "IRI_REPAIRED: line 2: invalid IRI <http://example.org/SID 1#M> repaired to <http://example.org/SID%201#M>"
+    );
+}
+
+#[test]
+fn rejects_files_that_are_no_rdf() {
+    for (text, name) in [
+        ("<html><body/></html>", "page.xml"),
+        ("{ not json", "x.jsonld"),
+        ("this is no turtle", "x.ttl"),
+        ("plain text", "x.txt"),
+    ] {
+        let result = PassDocument::parse(text, &ParseOptions::new().name(name));
+        assert!(matches!(result, Err(Error::Unreadable { .. })), "{name}: {result:?}");
+    }
+    assert!(matches!(PassDocument::load("does/not/exist.owl"), Err(Error::Io(_))));
+}
+
+#[test]
+fn creates_edits_and_saves_in_every_format() -> Result<()> {
+    let doc = PassDocument::create("http://example.org/new");
+    let layer = doc.create_process_model("Model")?.create_layer("Base", LayerKind::Base)?;
+    let shop = layer.create_subject("Shop", SubjectKind::FullySpecified)?;
+    let sbd = shop.create_base_behavior("SBD")?;
+    let a = sbd.create_state("A", StateKind::Do)?;
+    let b = sbd.create_state("B", StateKind::Do)?;
+    b.set_end_state(true)?;
+    sbd.create_transition("AB", &a, &b, None)?;
+    assert_eq!(sbd.initial_state(), Some(a.clone()));
+    a.set_label(Some("Anfang \"A\"\nzwei Zeilen"), "de");
+    a.set_value(
+        alps::hasSimpleSimDurationMeanValue,
+        Some("PT10M"),
+        Some("http://www.w3.org/2001/XMLSchema#dayTimeDuration"),
+    );
+    let raw = doc.raw_graph();
+    for format in [RdfFormat::Turtle, RdfFormat::NTriples, RdfFormat::RdfXml, RdfFormat::JsonLd] {
+        let text = doc.serialize(format, Links::AsStated);
+        let again = PassDocument::parse(&text, &ParseOptions::new().format(format).base_iri("http://example.org/new"))?;
+        let what = format!("{format:?}");
+        assert_eq!(again.len(), doc.len(), "{what}");
+        let a2: State = by_id(&again, "A");
+        assert_eq!(a2.outgoing_transitions().len(), 1, "{what}");
+        assert_eq!(a2.labels(), [("de".to_string(), "Anfang \"A\"\nzwei Zeilen".to_string())], "{what}");
+        assert_eq!(a2.value(alps::hasSimpleSimDurationMeanValue).as_deref(), Some("PT10M"), "{what}");
+        for t in raw.triples() {
+            assert!(again.contains_statement(&t.subject, &t.predicate, &t.object), "{what}: {t}");
+        }
+        // the same reading after the round trip
+        assert_eq!(common::reading(&again), common::reading(&doc), "{what}");
+    }
+    let both = PassDocument::parse(
+        &doc.serialize(RdfFormat::Turtle, Links::BothDirections),
+        &ParseOptions::new().format(RdfFormat::Turtle),
+    )?;
+    assert!(both.len() > doc.len(), "both directions add the reverse links");
+    assert_eq!(common::reading(&both), common::reading(&doc));
+    Ok(())
+}
+
+#[test]
+fn saves_and_loads_files() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("alps-api-tests-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let doc = PassDocument::create("http://example.org/file");
+    doc.create_process_model("Model")?
+        .create_subject("Clerk", SubjectKind::FullySpecified)?
+        .set_label(Some("Clerk"), "en");
+    for name in ["m.owl", "m.ttl", "m.nt", "m.jsonld"] {
+        let path = dir.join(name);
+        doc.save(&path)?;
+        let loaded = PassDocument::load(&path)?;
+        assert_eq!(loaded.base_iri(), "http://example.org/file", "{name}");
+        let models = loaded.process_models();
+        assert_eq!(models.len(), 1, "{name}");
+        assert_eq!(models[0].subjects()[0].label().as_deref(), Some("Clerk"), "{name}");
+    }
+    assert!(matches!(doc.save(dir.join("m.unknown")), Err(Error::InvalidArgument(_))));
+    doc.save_with(dir.join("m.unknown"), &SaveOptions::new().format(RdfFormat::Turtle).links(Links::AsStated))?;
+    std::fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+/// Every model of the conformance suite, saved in each format and loaded again, reads the same.
+#[test]
+fn suite_models_read_the_same_after_saving() -> Result<()> {
+    let Some(suite) = common::suite() else { return Ok(()) };
+    let models = suite.join("models");
+    let mut count = 0;
+    for model in common::files_below(&models) {
+        let Ok(doc) = PassDocument::load(models.join(&model)) else { continue };
+        let reading = common::reading(&doc);
+        for format in [RdfFormat::Turtle, RdfFormat::NTriples, RdfFormat::RdfXml, RdfFormat::JsonLd] {
+            for links in [Links::AsStated, Links::BothDirections] {
+                let text = doc.serialize(format, links);
+                let again = PassDocument::parse(&text, &ParseOptions::new().format(format).base_iri(doc.base_iri()))
+                    .unwrap_or_else(|e| panic!("{model} {format:?}: {e}"));
+                assert_eq!(common::reading(&again), reading, "{model} {format:?} {links:?}");
+                if links == Links::AsStated && format != RdfFormat::JsonLd {
+                    // exactly the statements (blank nodes aside)
+                    let named = |d: &PassDocument| {
+                        let mut v: Vec<String> = d
+                            .raw_graph()
+                            .triples()
+                            .iter()
+                            .filter(|t| !t.subject.is_blank_node() && !t.object.is_blank_node())
+                            .map(|t| t.to_string())
+                            .collect();
+                        v.sort();
+                        v
+                    };
+                    assert_eq!(named(&again), named(&doc), "{model} {format:?}");
+                }
+                // saving again gives the same text (blank nodes get new labels, so their order may change)
+                if !text.contains("_:") && !text.contains("nodeID") {
+                    assert_eq!(again.serialize(format, links), text, "{model} {format:?} {links:?}");
+                }
+            }
+        }
+        count += 1;
+    }
+    assert!(count > 20);
+    Ok(())
+}
+
+#[test]
+fn deletes_with_everything_that_goes_with_it() {
+    let doc = parse_ttl();
+    let revision = doc.revision();
+    doc.element_by_id("S").unwrap().delete();
+    assert!(doc.revision() > revision);
+    assert!(doc.element_by_id("A").is_none());
+    assert!(doc.element("http://example.org/m#T").is_none());
+    assert!(doc.process_models()[0].subjects().is_empty());
+}
+
+#[test]
+fn notices_direct_edits_of_the_raw_graph() {
+    let doc = parse_ttl();
+    let a: State = by_id(&doc, "A");
+    assert_eq!(a.kind(), StateKind::Do);
+    let revision = doc.revision();
+    let ty = RdfTerm::iri("http://www.w3.org/1999/02/22-rdf-syntax-ns#type");
+    assert!(doc.remove_statement(a.node(), &ty, &RdfTerm::iri(standard_pass::DoState)));
+    assert!(doc.add_statement(a.node(), &ty, &RdfTerm::iri(standard_pass::SendState)));
+    assert!(doc.revision() > revision);
+    assert_eq!(by_id::<State>(&doc, "A").kind(), StateKind::Send);
+    assert_eq!(a.kind(), StateKind::Send);
+    let mut graph = doc.graph();
+    assert!(graph.is_read_only());
+    assert!(matches!(graph.add(a.node(), a.node(), a.node()), Err(Error::ReadOnly)));
+}
+
+#[test]
+fn edits_are_checked_before_anything_changes() -> Result<()> {
+    let doc = parse_ttl();
+    let other = PassDocument::create("http://example.org/other");
+    let stranger = other.create_process_model("M")?.create_subject("X", SubjectKind::FullySpecified)?;
+    let t: Transition = by_id::<State>(&doc, "A").outgoing_transitions().remove(0);
+    let len = doc.len();
+    assert!(matches!(t.set_message(Some(&stranger), None), Err(Error::InvalidOperation(_))));
+    let s: Subject = by_id(&doc, "S");
+    assert!(matches!(s.set_extended_subject(Some(&stranger)), Err(Error::InvalidArgument(_))));
+    assert!(matches!(s.create_base_behavior("B2"), Err(Error::InvalidOperation(_))));
+    let b = s.base_behavior().unwrap();
+    assert!(matches!(b.create_state("Z", StateKind::Other), Err(Error::InvalidArgument(_))));
+    assert_eq!(doc.len(), len);
+    // new elements get <base>#<id>: an ID that is taken is refused
+    b.create_state("New", StateKind::Do)?;
+    assert!(matches!(b.create_state("New", StateKind::Do), Err(Error::InvalidOperation(_))));
+    Ok(())
+}
+
+#[test]
+fn documents_can_be_shared_between_threads() -> Result<()> {
+    fn shareable<T: Send + Sync>() {}
+    shareable::<PassDocument>();
+    shareable::<PassElement>();
+    shareable::<Subject>();
+    let doc = PassDocument::create("http://example.org/threads");
+    let model = doc.create_process_model("M")?;
+    let workers: Vec<_> = (0..4)
+        .map(|w| {
+            let model = model.clone();
+            std::thread::spawn(move || -> Result<()> {
+                for i in 0..25 {
+                    let s = model.create_subject(&format!("S{w}_{i}"), SubjectKind::FullySpecified)?;
+                    s.create_base_behavior(&format!("B{w}_{i}"))?.create_state(&format!("A{w}_{i}"), StateKind::Do)?;
+                }
+                Ok(())
+            })
+        })
+        .collect();
+    for w in workers {
+        w.join().expect("worker")?;
+    }
+    assert_eq!(model.subjects().len(), 100);
+    assert_eq!(doc.elements_of::<State>().len(), 100);
+    Ok(())
+}
+
+#[test]
+fn reads_language_tags_and_values_as_the_reference() {
+    let ttl = r#"@prefix pass: <http://www.i2pm.net/standard-pass-ont#> .
+        <http://x/m#S> a pass:FullySpecifiedSubject ; pass:hasModelComponentLabel "Kunde"@DE-de, "Customer"@en-us, "plain" ."#;
+    let doc = PassDocument::parse(ttl, &ParseOptions::new().format(RdfFormat::Turtle)).unwrap();
+    let s = doc.element("http://x/m#S").unwrap();
+    assert_eq!(
+        s.labels(),
+        [
+            ("".to_string(), "plain".to_string()),
+            ("de-DE".to_string(), "Kunde".to_string()),
+            ("en-US".to_string(), "Customer".to_string())
+        ]
+    );
+    assert_eq!(s.label().as_deref(), Some("Customer"));
+}
