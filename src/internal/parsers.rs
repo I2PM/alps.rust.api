@@ -67,6 +67,7 @@ pub(crate) fn parse(text: &str, format: RdfFormat, base_iri: &str) -> Result<Par
             // XML literals are taken from the source (the parser drops their comments), see xml_literal
             let prepared = xml_literal::prepare(&utf8_declaration(&iri_repair::rewrite_invalid_ids(text)));
             let text = &prepared.text;
+            convert.written_tags = written_language_tags(text);
             let parser = RdfXmlParser::new().lenient().with_base_iri(base_iri).map_err(|e| e.to_string())?;
             let mut it = parser.for_slice(text.as_bytes());
             while let Some(t) = it.next() {
@@ -94,8 +95,11 @@ pub(crate) fn parse(text: &str, format: RdfFormat, base_iri: &str) -> Result<Par
             let parser = JsonLdParser::new().lenient().with_base_iri(base_iri).map_err(|e| e.to_string())?;
             for q in parser.for_slice(text.as_bytes()) {
                 let q = q.map_err(|e| e.to_string())?;
-                // the reference reads the default graph only
-                if q.graph_name.is_default_graph() {
+                // the reference reads the default graph only, and leaves out values with tags that are not
+                // well-formed
+                let ill_formed =
+                    matches!(&q.object, Term::Literal(l) if l.language().is_some_and(|t| !is_well_formed_language(t)));
+                if q.graph_name.is_default_graph() && !ill_formed {
                     triples.push(convert.triple(q.subject, q.predicate.as_str(), q.object));
                 }
             }
@@ -129,6 +133,8 @@ fn utf8_declaration(text: &str) -> String {
 #[derive(Default)]
 struct Converter {
     cache: std::collections::HashMap<String, RdfTerm>,
+    /// Language tags as written, by their lower case, for those the reference keeps as written.
+    written_tags: HashMap<String, String>,
 }
 
 impl Converter {
@@ -151,7 +157,10 @@ impl Converter {
             Term::NamedNode(n) => self.iri(n.as_str()),
             Term::BlankNode(b) => RdfTerm::blank_node(b.as_str()),
             Term::Literal(l) => match l.language() {
-                Some(language) => RdfTerm::lang_literal(l.value(), &canonical_language(language)),
+                Some(language) => match self.written_tags.get(language) {
+                    Some(written) => RdfTerm::lang_literal(l.value(), written),
+                    None => RdfTerm::lang_literal(l.value(), &canonical_language(language)),
+                },
                 None => RdfTerm::literal(l.value(), Some(l.datatype().as_str())),
             },
             #[allow(unreachable_patterns)]
@@ -161,10 +170,17 @@ impl Converter {
     }
 }
 
-/// A language tag in the case of BCP 47 (RFC 5646, 2.1.1), as the reference (Apache Jena) writes it: the language
-/// in lower case, a script in title case (`Hant`), a region in upper case (`DE`), everything after a singleton in lower
-/// case. The parsers give tags in lower case.
+/// A language tag in the case the reference (Apache Jena, `LangTagX.formatLanguageTag`) gives it: the first subtag
+/// in lower case; then a script (4 letters) in title case (`Hant`), a region (2 letters) in upper case (`DE`), and
+/// everything after a singleton (a later subtag of one character) in lower case. A tag with characters other than
+/// letters, digits and dashes, or an empty subtag, stays as written. The parsers give tags in lower case.
 pub(crate) fn canonical_language(tag: &str) -> String {
+    if tag.is_empty()
+        || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || tag.split('-').any(str::is_empty)
+    {
+        return tag.to_string();
+    }
     let mut out = String::with_capacity(tag.len());
     let mut after_singleton = false;
     for (i, sub) in tag.split('-').enumerate() {
@@ -174,22 +190,96 @@ pub(crate) fn canonical_language(tag: &str) -> String {
         let lower = sub.to_ascii_lowercase();
         if i == 0 || after_singleton {
             out.push_str(&lower);
-        } else if sub.len() == 2 {
-            out.push_str(&sub.to_ascii_uppercase());
-        } else if sub.len() == 4 {
-            let mut chars = lower.chars();
-            if let Some(c) = chars.next() {
-                out.push(c.to_ascii_uppercase());
-                out.push_str(chars.as_str());
-            }
-        } else {
-            out.push_str(&lower);
+            continue;
         }
-        if sub.len() == 1 {
-            after_singleton = true;
+        match sub.len() {
+            2 => out.push_str(&sub.to_ascii_uppercase()),
+            4 => {
+                let mut chars = lower.chars();
+                if let Some(c) = chars.next() {
+                    out.push(c.to_ascii_uppercase());
+                    out.push_str(chars.as_str());
+                }
+            }
+            1 => {
+                out.push_str(&lower);
+                after_singleton = true;
+            }
+            _ => out.push_str(&lower),
         }
     }
     out
+}
+
+/// Whether a language tag is well-formed as the reference's JSON-LD processor (Titanium) requires: an RFC 5646
+/// `langtag` or a `privateuse` tag (no grandfathered tags; repeated singletons pass). JSON-LD values with other tags
+/// are left out, as the reference does.
+pub(crate) fn is_well_formed_language(tag: &str) -> bool {
+    let subs: Vec<&str> = tag.split('-').collect();
+    let alpha =
+        |s: &str, min: usize, max: usize| (min..=max).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphabetic());
+    let alnum = |s: &str, min: usize, max: usize| {
+        (min..=max).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric())
+    };
+    let private_use = |rest: &[&str]| !rest.is_empty() && rest.iter().all(|s| alnum(s, 1, 8));
+    if subs[0].eq_ignore_ascii_case("x") {
+        return private_use(&subs[1..]);
+    }
+    let mut i = 1;
+    // language: 2-3 letters with up to three extlangs, or 4-8 letters
+    if alpha(subs[0], 2, 3) {
+        let mut extlangs = 0;
+        while extlangs < 3 && i < subs.len() && alpha(subs[i], 3, 3) {
+            i += 1;
+            extlangs += 1;
+        }
+    } else if !alpha(subs[0], 4, 8) {
+        return false;
+    }
+    if i < subs.len() && alpha(subs[i], 4, 4) {
+        i += 1; // script
+    }
+    if i < subs.len() && (alpha(subs[i], 2, 2) || (subs[i].len() == 3 && subs[i].bytes().all(|b| b.is_ascii_digit()))) {
+        i += 1; // region
+    }
+    while i < subs.len() && (alnum(subs[i], 5, 8) || (alnum(subs[i], 4, 4) && subs[i].as_bytes()[0].is_ascii_digit())) {
+        i += 1; // variants
+    }
+    while i < subs.len() && alnum(subs[i], 1, 1) && !subs[i].eq_ignore_ascii_case("x") {
+        let start = i + 1;
+        i = start;
+        while i < subs.len() && alnum(subs[i], 2, 8) {
+            i += 1;
+        }
+        if i == start {
+            return false; // an extension needs a subtag
+        }
+    }
+    if i < subs.len() && subs[i].eq_ignore_ascii_case("x") {
+        return private_use(&subs[i + 1..]);
+    }
+    i == subs.len()
+}
+
+/// The language tags of `xml:lang` attributes in RDF/XML text that the reference keeps as written (see
+/// [`canonical_language`]), by their lower case (the parser gives tags in lower case).
+fn written_language_tags(text: &str) -> HashMap<String, String> {
+    let mut tags = HashMap::new();
+    let mut from = 0;
+    while let Some(k) = text[from..].find("xml:lang") {
+        let at = from + k + "xml:lang".len();
+        from = at;
+        let rest = text[at..].trim_start();
+        let Some(rest) = rest.strip_prefix('=') else { continue };
+        let rest = rest.trim_start();
+        let Some(quote) = rest.chars().next().filter(|&c| c == '"' || c == '\'') else { continue };
+        let Some(close) = rest[1..].find(quote) else { continue };
+        let tag = &rest[1..=close];
+        if canonical_language(tag) == tag && tag.bytes().any(|b| b.is_ascii_uppercase()) {
+            tags.entry(tag.to_ascii_lowercase()).or_insert_with(|| tag.to_string());
+        }
+    }
+    tags
 }
 
 /// Turtle and N-Triples by extension; otherwise the content decides ('<' RDF/XML, '\[' or '{' JSON-LD).
@@ -223,5 +313,48 @@ mod tests {
         assert_eq!(canonical_language("en"), "en");
         assert_eq!(canonical_language("en-x-us"), "en-x-us");
         assert_eq!(canonical_language("sl-rozaj-biske"), "sl-rozaj-biske");
+        // as Jena: a singleton first is not one, odd tags as written
+        assert_eq!(canonical_language("a-de"), "a-DE");
+        assert_eq!(canonical_language("i-klingon"), "i-klingon");
+        assert_eq!(canonical_language("de-a-xyz"), "de-a-xyz");
+        assert_eq!(canonical_language("EN_us"), "EN_us");
+        assert_eq!(canonical_language("en--x"), "en--x");
+    }
+
+    #[test]
+    fn checks_language_tags_as_titanium() {
+        for tag in [
+            "de",
+            "zz",
+            "de-AT",
+            "en-Latn-US-valencia",
+            "x-private-abc",
+            "az-Arab-x-aze-derbend",
+            "de-CH-1901",
+            "qaa-Qaaa-QM-x-southern",
+            "en-US-u-islamcal",
+            "ar-a-aaa-b-bbb-a-ccc",
+            "zh-yue-HK",
+            "de-DE-1996",
+        ] {
+            assert!(is_well_formed_language(tag), "{tag}");
+        }
+        for tag in [
+            "x",
+            "en_US",
+            "123",
+            "i-klingon",
+            "toolongprimarysubtag",
+            "sgn-BE-FR",
+            "en-GB-oed",
+            "de-419-DE",
+            "a-DE",
+            "1a2",
+            "en-a",
+            "en-x",
+            "",
+        ] {
+            assert!(!is_well_formed_language(tag), "{tag}");
+        }
     }
 }
