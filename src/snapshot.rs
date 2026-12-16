@@ -66,7 +66,8 @@ impl DayTimeDuration {
     }
 
     /// A day-time duration (`PT5M`, `P1DT2H`); `None` if it cannot be read that way (year-month durations such as
-    /// `P1M`, invalid values, or values beyond the range of the 128-bit number of nanoseconds).
+    /// `P1M`, invalid values, or values Java's `Duration.parse` refuses because a number or a step of its arithmetic
+    /// leaves the range of a long of seconds).
     pub fn parse(text: &str) -> Option<DayTimeDuration> {
         let b = text.as_bytes();
         let mut i = 0;
@@ -163,12 +164,15 @@ impl DayTimeDuration {
         if has_t && hours.is_none() && minutes.is_none() && secs.is_none() {
             return None; // "P1DT": a T must be followed by a part
         }
-        let seconds = days
-            .unwrap_or(0)
-            .checked_mul(86400)?
-            .checked_add(hours.unwrap_or(0).checked_mul(3600)?)?
-            .checked_add(minutes.unwrap_or(0).checked_mul(60)?)?
-            .checked_add(secs.unwrap_or(0))?;
+        // as Java's Duration.parse: no duration where a number or a step of its arithmetic leaves the range of a long
+        // of seconds (FORMAT.md in alps.conformance)
+        let long = |v: i128| (i128::from(i64::MIN)..=i128::from(i64::MAX)).contains(&v).then_some(v);
+        let part = |v: Option<i128>, unit: i128| match v {
+            Some(v) => long(long(v)? * unit),
+            None => Some(0),
+        };
+        let seconds =
+            long(part(days, 86400)? + long(part(hours, 3600)? + long(part(minutes, 60)? + part(secs, 1)?)?)?)?;
         let mut nanos: i128 = 0;
         if let Some((digits, minus)) = fraction
             && !digits.is_empty()
@@ -179,8 +183,17 @@ impl DayTimeDuration {
                 nanos = -nanos;
             }
         }
-        let total = seconds.checked_mul(NANOS_PER_SECOND)?.checked_add(nanos)?;
-        Some(DayTimeDuration { nanos: if negative { total.checked_neg()? } else { total } })
+        // ofSeconds(seconds, nanos)
+        let (mut seconds, mut nanos) =
+            (long(seconds + nanos.div_euclid(NANOS_PER_SECOND))?, nanos.rem_euclid(NANOS_PER_SECOND));
+        if negative {
+            // negated(): exact; the whole seconds, truncated, must fit a long; then ofSeconds
+            let total = -(seconds * NANOS_PER_SECOND + nanos);
+            let whole = long(total / NANOS_PER_SECOND)?; // truncates
+            let rest = total - whole * NANOS_PER_SECOND;
+            (seconds, nanos) = (long(whole + rest.div_euclid(NANOS_PER_SECOND))?, rest.rem_euclid(NANOS_PER_SECOND));
+        }
+        Some(DayTimeDuration { nanos: seconds * NANOS_PER_SECOND + nanos })
     }
 }
 

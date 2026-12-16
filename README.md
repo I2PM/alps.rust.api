@@ -235,8 +235,6 @@ Known differences from the reference:
 - Encodings other than UTF-8, UTF-16, ISO-8859-1, US-ASCII and windows-1252 in an XML declaration are read as UTF-8.
 - When several invalid literals have the same value and line, their order can differ (Jena's order is that of its
   hash tables). The same holds for validation findings that tie in severity, rule and element.
-- `DayTimeDuration` is exact up to the range of a 128-bit number of nanoseconds, as in the TypeScript and C#
-  libraries; Java's `Duration.parse` refuses durations beyond 2^63 seconds.
 
 ## Development
 

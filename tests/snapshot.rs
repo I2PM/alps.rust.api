@@ -62,13 +62,18 @@ fn reads_and_writes_durations_like_java() {
         Some(std::time::Duration::from_secs(90 * 60))
     );
     assert_eq!(DayTimeDuration::parse("-PT1S").and_then(|d| d.to_std()), None);
-    // beyond any 64-bit number of nanoseconds, as with BigInt in TypeScript
-    let huge = DayTimeDuration::parse("PT99999999999999999999H").expect("huge");
-    assert_eq!(huge.to_string(), "PT99999999999999999999H");
-    assert_eq!(huge.to_std(), None);
+    // as Java: up to a long of seconds, beyond any 64-bit number of nanoseconds; no duration beyond that
+    let huge = DayTimeDuration::parse("PT9223372036854775807.999999999S").expect("huge");
+    assert_eq!(huge.to_string(), "PT2562047788015215H30M7.999999999S");
+    assert_eq!(p("PT9223372036854775808S"), None);
+    assert_eq!(p("PT99999999999999999999H"), None);
+    assert_eq!(p("PT2562047788015216H"), None);
+    assert_eq!(p("PT-9223372036854775808.5S"), None);
+    assert_eq!(p("PT-9223372036854775808S").as_deref(), Some("PT-2562047788015215H-30M-8S"));
+    assert_eq!(p("-PT-9223372036854775808S"), None);
+    assert_eq!(p("-PT-9223372036854775807.5S").as_deref(), Some("PT2562047788015215H30M7.5S"));
     assert_eq!(DayTimeDuration::parse("PT60M"), DayTimeDuration::parse("PT1H"));
     assert!(DayTimeDuration::parse("PT1M") < DayTimeDuration::parse("PT61S"));
-    // beyond the 128-bit number of nanoseconds
     assert_eq!(p("PT9999999999999999999999999999999999H"), None);
     assert_eq!(p("PT-S"), None);
     assert_eq!(p("PT1H2X"), None);

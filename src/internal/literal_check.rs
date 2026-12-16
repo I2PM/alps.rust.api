@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use crate::internal::text::{cmp_ordinal, js_trim, line_of_offset};
+use crate::internal::text::{cmp_ordinal, line_of_offset};
 use crate::issues::{LoadIssue, LoadIssueKind};
 use crate::term::{RDF_LANG_STRING, RdfTerm, RdfTriple, XSD_STRING};
 
@@ -69,6 +69,14 @@ fn is_digit(b: Option<u8>) -> bool {
     b.is_some_and(|b| b.is_ascii_digit())
 }
 
+/// Whether ASCII digits are at most 2,147,483,647 by value: Jena's limit for the years, months, days, hours and
+/// minutes of a duration (FORMAT.md in alps.conformance).
+fn within_int(digits: &[u8]) -> bool {
+    let start = digits.iter().position(|&b| b != b'0').unwrap_or(digits.len());
+    let significant = &digits[start..];
+    significant.len() < 10 || (significant.len() == 10 && significant <= b"2147483647".as_slice())
+}
+
 /// `^-?P(?=[0-9]|T[0-9])` + date part with the given designators + optional `T(?=[0-9])(H)?(M)?(S)?` + end.
 fn duration(value: &str, date_designators: &[u8], time: bool) -> bool {
     let mut c = Cur { s: value.as_bytes(), i: 0 };
@@ -91,6 +99,9 @@ fn duration(value: &str, date_designators: &[u8], time: bool) -> bool {
         };
         match date_designators[next..].iter().position(|&x| x == d) {
             Some(k) => {
+                if !within_int(&c.s[save..c.i]) {
+                    return false;
+                }
                 next += k + 1;
                 c.i += 1;
             }
@@ -124,6 +135,9 @@ fn duration(value: &str, date_designators: &[u8], time: bool) -> bool {
             };
             match designators[next..].iter().position(|&x| x == d) {
                 Some(k) => {
+                    if d != b'S' && !within_int(&c.s[save..c.i]) {
+                        return false; // hours and minutes have the limit, seconds not
+                    }
                     next += k + 1;
                     c.i += 1;
                 }
@@ -341,7 +355,8 @@ pub(crate) fn is_valid(literal: &RdfTerm) -> bool {
         }
         return integer_within(value, bounds);
     }
-    let checked = if datatype.ends_with("uration") { js_trim(value) } else { value };
+    // durations: spaces, tabs, line feeds and carriage returns at either end, as Jena
+    let checked = if datatype.ends_with("uration") { value.trim_matches([' ', '\t', '\n', '\r']) } else { value };
     matches_pattern(datatype, checked).unwrap_or(true)
 }
 
