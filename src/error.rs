@@ -1,0 +1,79 @@
+//! The library's error type.
+
+use std::fmt;
+
+use crate::issues::LoadIssue;
+
+/// What can go wrong when loading, editing or saving a document.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// The file or text is not a readable RDF document (wrong format, malformed XML or JSON, ...).
+    Unreadable {
+        /// What is wrong, as in the other PASS libraries (e.g. `Not a readable TURTLE document: x.ttl: ...`).
+        message: String,
+    },
+    /// In strict mode ([`IriHandling::Strict`](crate::IriHandling::Strict)): the document has invalid IRIs. Like
+    /// [`Error::Unreadable`], the document was not loaded.
+    InvalidIris {
+        /// The invalid IRIs, as [`LoadIssueKind::IriInvalid`](crate::LoadIssueKind::IriInvalid) issues.
+        issues: Vec<LoadIssue>,
+    },
+    /// Reading or writing a file failed.
+    Io(std::io::Error),
+    /// The operation is not possible in the model's current state (an element that already exists, a state that
+    /// belongs to no behavior, a transition kind that carries no message, ...).
+    InvalidOperation(String),
+    /// An argument is not acceptable (an element of another document, a kind that cannot be created, a file name
+    /// without a known format, ...).
+    InvalidArgument(String),
+    /// A read-only graph (a copy of a document's inferred graph) was to be changed.
+    ReadOnly,
+}
+
+impl Error {
+    /// Whether the document could not be read as RDF: [`Error::Unreadable`] or [`Error::InvalidIris`].
+    pub fn is_unreadable(&self) -> bool {
+        matches!(self, Error::Unreadable { .. } | Error::InvalidIris { .. })
+    }
+
+    pub(crate) fn unreadable(message: impl Into<String>) -> Self {
+        Error::Unreadable { message: message.into() }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Unreadable { message } => f.write_str(message),
+            Error::InvalidIris { issues } => {
+                f.write_str("Invalid IRIs (strict mode):")?;
+                for issue in issues {
+                    write!(f, "\n{}", issue.message())?;
+                }
+                Ok(())
+            }
+            Error::Io(e) => write!(f, "{e}"),
+            Error::InvalidOperation(m) | Error::InvalidArgument(m) => f.write_str(m),
+            Error::ReadOnly => f.write_str("This graph is read only"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error::Io(e)
+    }
+}
+
+/// The library's result type.
+pub type Result<T> = std::result::Result<T, Error>;

@@ -1,0 +1,436 @@
+//! A PASS document: loading, reading, editing and saving.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use crate::element::{ElementView, PassElement, ProcessModel};
+use crate::error::{Error, Result};
+use crate::graph::PassGraph;
+use crate::internal::text::{js_trim_start, without_bom};
+use crate::internal::{iri_repair, literal_check, parsers, writers};
+use crate::issues::{IriHandling, Links, LoadIssue, LoadOptions, ParseOptions, RdfFormat, SaveOptions};
+use crate::state::{State, any};
+use crate::term::RdfTerm;
+use crate::vocabulary::{alps, standard_pass as sp};
+
+const OWL: &str = "http://www.w3.org/2002/07/owl#";
+const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+const DEFAULT_BASE: &str = "urn:alps:document";
+
+struct Shared {
+    base_iri: String,
+    load_issues: Vec<LoadIssue>,
+    prefixes: Vec<(String, String)>,
+    state: Mutex<State>,
+}
+
+/// A PASS document: an RDF graph holding process models and their elements.
+///
+/// The raw graph ([`raw_graph`](Self::raw_graph)) holds exactly the document's statements; the inferred graph
+/// ([`graph`](Self::graph)) adds what they entail over the bundled ontologies (class and property hierarchies,
+/// inverse properties). Element views read the inferred graph; changes go to the raw graph, and the inferred graph
+/// follows them at once.
+///
+/// A `PassDocument` is a cheap handle: cloning it gives another handle to the same document. Documents are `Send`
+/// and `Sync`; every operation locks the document for its duration, so a document can be shared between threads.
+///
+/// ```no_run
+/// use alps_api::{PassDocument, StateKind};
+/// # fn main() -> alps_api::Result<()> {
+/// let doc = PassDocument::load("order-process.owl")?;
+/// for m in doc.process_models() {
+///     for s in m.subjects() {
+///         println!("{} {:?}", s.label().unwrap_or_default(), s.kind());
+///     }
+/// }
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone)]
+pub struct PassDocument {
+    shared: Arc<Shared>,
+}
+
+impl PassDocument {
+    fn new(
+        raw: PassGraph,
+        base_iri: String,
+        load_issues: Vec<LoadIssue>,
+        extra_prefixes: Vec<(String, String)>,
+    ) -> Self {
+        let mut prefixes = vec![
+            ("pass".to_string(), sp::NS.to_string()),
+            ("alps".to_string(), alps::NS.to_string()),
+            ("owl".to_string(), OWL.to_string()),
+        ];
+        prefixes.extend(extra_prefixes);
+        let state = State::new(raw, base_iri.clone());
+        PassDocument { shared: Arc::new(Shared { base_iri, load_issues, prefixes, state: Mutex::new(state) }) }
+    }
+
+    /// Locks the document for one operation of the library (never for user code).
+    pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
+        self.shared.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether two handles are of the same document.
+    pub fn same_document(&self, other: &PassDocument) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
+    }
+
+    // ---------------------------------------------------------------- creating and loading
+
+    /// An empty document whose new elements get IRIs `<base>#<id>`. It declares the two ontologies as imports.
+    pub fn create(base_iri: &str) -> PassDocument {
+        let b = base_iri.strip_suffix('#').unwrap_or(base_iri);
+        let mut raw = PassGraph::new();
+        let node = RdfTerm::iri(b);
+        let ty = RdfTerm::iri(RDF_TYPE);
+        raw.add_unchecked(node.clone(), ty, RdfTerm::iri(&format!("{OWL}Ontology")));
+        for imported in crate::generated::schema::ONTOLOGY_IRIS {
+            raw.add_unchecked(node.clone(), RdfTerm::iri(&format!("{OWL}imports")), RdfTerm::iri(imported));
+        }
+        PassDocument::new(raw, b.to_string(), Vec::new(), vec![(String::new(), format!("{b}#"))])
+    }
+
+    /// Loads a document from a file with the default options. The format is taken from the content and the file
+    /// name; relative IRIs are resolved against the file's URL.
+    ///
+    /// Fails with [`Error::Unreadable`] if the file is not a readable RDF document, and with [`Error::Io`] if it
+    /// cannot be read.
+    pub fn load(path: impl AsRef<Path>) -> Result<PassDocument> {
+        Self::load_with(path, &LoadOptions::default())
+    }
+
+    /// Loads a document from a file. See [`load`](Self::load); in strict mode
+    /// ([`IriHandling::Strict`]) a document with invalid IRIs fails with [`Error::InvalidIris`].
+    pub fn load_with(path: impl AsRef<Path>, options: &LoadOptions) -> Result<PassDocument> {
+        let path = path.as_ref();
+        let data = std::fs::read(path)?;
+        let full = std::path::absolute(path)?;
+        let parse = ParseOptions {
+            name: Some(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            base_iri: Some(file_uri(&full)),
+            format: None,
+            iri_handling: options.iri_handling,
+            on_issue: options.on_issue.clone(),
+        };
+        Self::parse_any(Some(&data), None, &parse)
+    }
+
+    /// Parses a document from bytes (RDF/XML in the encoding its XML declaration names, other formats as UTF-8).
+    /// See [`parse`](Self::parse).
+    pub fn parse_bytes(data: &[u8], options: &ParseOptions) -> Result<PassDocument> {
+        Self::parse_any(Some(data), None, options)
+    }
+
+    /// Parses a document from text. Without a format, it is taken from the content (and the name, if given): Turtle
+    /// and N-Triples by name, RDF/XML and JSON-LD by content, so an .owl file that Protégé saved as JSON-LD is read
+    /// correctly. Invalid IRIs are repaired and reported ([`load_issues`](Self::load_issues)), or refused with
+    /// [`IriHandling::Strict`].
+    pub fn parse(text: &str, options: &ParseOptions) -> Result<PassDocument> {
+        Self::parse_any(None, Some(text), options)
+    }
+
+    fn parse_any(data: Option<&[u8]>, text_data: Option<&str>, options: &ParseOptions) -> Result<PassDocument> {
+        let name = options.name.clone().unwrap_or_default();
+        let base_iri = options.base_iri.clone().unwrap_or_else(|| DEFAULT_BASE.to_string());
+        // as the reference: every format is decoded honoring a byte order mark and an XML declaration's encoding
+        let text = match (text_data, data) {
+            (Some(t), _) => t.to_string(),
+            (None, Some(d)) => iri_repair::decode(d),
+            (None, None) => String::new(),
+        };
+        let format = options.format.or_else(|| parsers::detect_format(&text, RdfFormat::from_file_name(&name)));
+        let Some(format) = format else {
+            let shown = if name.is_empty() { "(text)" } else { &name };
+            return Err(Error::unreadable(format!("Unknown RDF format: {shown}")));
+        };
+        let format_name = format.constant_name();
+        let unreadable = |m: &str| Error::unreadable(format!("Not a readable {format_name} document: {name}: {m}"));
+        let repair = options.iri_handling == IriHandling::Repair;
+        let text = without_bom(&text);
+        let scan = match format {
+            RdfFormat::RdfXml => Some(iri_repair::scan_rdf_xml(text, repair)),
+            RdfFormat::JsonLd => Some(iri_repair::scan_json_ld(text, repair).map_err(|m| unreadable(&m))?),
+            _ => None,
+        };
+        let mut issues: Vec<LoadIssue> = scan.as_ref().map(|s| s.issues.clone()).unwrap_or_default();
+        if !repair && !issues.is_empty() {
+            return Err(Error::InvalidIris { issues });
+        }
+        let source = match (&scan, format) {
+            (Some(s), RdfFormat::RdfXml) => iri_repair::expand_internal_entities(&s.text),
+            (Some(s), _) => s.text.clone(),
+            (None, _) => text.to_string(),
+        };
+        if format == RdfFormat::RdfXml {
+            require_qualified_root(&source, &name)?;
+        }
+        let parsed = parsers::parse(&source, format, &base_iri).map_err(|m| unreadable(&m))?;
+        // as the reference: the lines of invalid literals from the parser, else from the text as it was read
+        issues.extend(literal_check::check(&parsed.triples, &parsed.literal_lines, Some(text)));
+        let triples = parsed.triples;
+        let raw = PassGraph::from_triples(triples);
+        if let Some(listener) = &options.on_issue {
+            for issue in &issues {
+                listener(issue);
+            }
+        }
+        if let Some(first) = issues.first() {
+            let shown = if name.is_empty() { "a document" } else { &name };
+            log::warn!("Loaded {shown} with {} issue(s); first: {}", issues.len(), first.message());
+        }
+        let mut declared: Vec<&str> = raw
+            .subjects_iter(&RdfTerm::iri(RDF_TYPE), &RdfTerm::iri(&format!("{OWL}Ontology")))
+            .filter(|s| s.is_iri())
+            .map(RdfTerm::value)
+            .collect();
+        crate::internal::text::sort_ordinal(&mut declared);
+        let doc_base = declared.first().map_or(base_iri.clone(), |s| s.to_string());
+        Ok(PassDocument::new(raw, doc_base, issues, Vec::new()))
+    }
+
+    // ---------------------------------------------------------------- reading
+
+    /// The document's IRI: the first declared owl:Ontology, else the base IRI it was loaded with.
+    pub fn base_iri(&self) -> &str {
+        &self.shared.base_iri
+    }
+
+    /// What loading found (repaired IRIs, invalid literals), in the order of the other libraries.
+    pub fn load_issues(&self) -> &[LoadIssue] {
+        &self.shared.load_issues
+    }
+
+    /// A copy of the document's own statements, without inferences. To change them directly, use
+    /// [`add_statement`](Self::add_statement) and [`remove_statement`](Self::remove_statement), or better the
+    /// element views.
+    pub fn raw_graph(&self) -> PassGraph {
+        self.lock().raw().clone()
+    }
+
+    /// A read-only copy of the document's statements plus the inferences over the bundled ontologies.
+    pub fn graph(&self) -> PassGraph {
+        self.lock().inferred().clone().freeze()
+    }
+
+    /// The number of the document's own statements.
+    pub fn len(&self) -> usize {
+        self.lock().raw().len()
+    }
+
+    /// Whether the document has no statements at all.
+    pub fn is_empty(&self) -> bool {
+        self.lock().raw().is_empty()
+    }
+
+    /// Whether the document states this statement itself.
+    pub fn contains_statement(&self, subject: &RdfTerm, predicate: &RdfTerm, object: &RdfTerm) -> bool {
+        self.lock().raw().contains(subject, predicate, object)
+    }
+
+    /// Adds a statement directly, not through the element views; `false` if the document has it already. The
+    /// inferences and the views follow it.
+    pub fn add_statement(&self, subject: &RdfTerm, predicate: &RdfTerm, object: &RdfTerm) -> bool {
+        self.lock().add_direct(subject, predicate, object)
+    }
+
+    /// Removes a statement directly, not through the element views; `false` if the document does not have it. The
+    /// inferences and the views follow it.
+    pub fn remove_statement(&self, subject: &RdfTerm, predicate: &RdfTerm, object: &RdfTerm) -> bool {
+        self.lock().remove_direct(subject, predicate, object)
+    }
+
+    /// A number that grows with every change of the document's statements; equal numbers mean an unchanged
+    /// document.
+    pub fn revision(&self) -> u64 {
+        self.lock().raw().version()
+    }
+
+    /// The process models of the document, sorted by IRI.
+    pub fn process_models(&self) -> Vec<ProcessModel> {
+        self.elements_of::<ProcessModel>()
+    }
+
+    /// All PASS elements described in this document, sorted by IRI.
+    pub fn elements(&self) -> Vec<PassElement> {
+        let nodes = self.lock().elements(any);
+        nodes.into_iter().map(|n| PassElement::new(self.clone(), n)).collect()
+    }
+
+    /// All PASS elements of a kind described in this document, e.g. `doc.elements_of::<Subject>()`, sorted by IRI.
+    pub fn elements_of<T: ElementView>(&self) -> Vec<T> {
+        let nodes = self.lock().elements(T::accepts);
+        nodes.into_iter().map(|n| T::wrap(PassElement::new(self.clone(), n))).collect()
+    }
+
+    /// The element with this IRI, if the document has a PASS element there.
+    pub fn element(&self, iri: &str) -> Option<PassElement> {
+        let node = self.lock().element(iri);
+        node.map(|n| PassElement::new(self.clone(), n))
+    }
+
+    /// The element whose hasModelComponentID equals the id; with several, the one with the smallest IRI.
+    pub fn element_by_id(&self, id: &str) -> Option<PassElement> {
+        let node = self.lock().element_by_id(id);
+        node.map(|n| PassElement::new(self.clone(), n))
+    }
+
+    /// The label of any resource, e.g. a class the model defines (rdfs:label, else hasModelComponentLabel).
+    pub fn label_of(&self, iri: &str) -> Option<String> {
+        self.lock().label_of(iri)
+    }
+
+    // ---------------------------------------------------------------- editing
+
+    /// Adds a new, empty process model. New elements get the IRI `<base IRI>#<id>`.
+    pub fn create_process_model(&self, id: &str) -> Result<ProcessModel> {
+        let node = self.lock().create_process_model(id)?;
+        Ok(ProcessModel::wrap(PassElement::new(self.clone(), node)))
+    }
+
+    // ---------------------------------------------------------------- saving
+
+    /// The document in a format. [`Links::BothDirections`] writes links in both directions, [`Links::AsStated`]
+    /// exactly the document's statements.
+    pub fn serialize(&self, format: RdfFormat, links: Links) -> String {
+        let graph = {
+            let state = self.lock();
+            match links {
+                Links::BothDirections => state.with_inverse_links(),
+                Links::AsStated => state.raw().clone(),
+            }
+        };
+        writers::write(&graph, format, &self.shared.prefixes)
+    }
+
+    /// Saves the document as UTF-8, in the format the file name suggests, with links in both directions. The text
+    /// is produced first, so a failure leaves an existing file intact.
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
+        self.save_with(path, &SaveOptions::default())
+    }
+
+    /// Saves the document as UTF-8 with options (format, directions of links). See [`save`](Self::save).
+    pub fn save_with(&self, path: impl AsRef<Path>, options: &SaveOptions) -> Result<()> {
+        let path = path.as_ref();
+        let format = match options.format {
+            Some(f) => f,
+            None => RdfFormat::from_file_name(&path.to_string_lossy()).ok_or_else(|| {
+                Error::InvalidArgument(format!("Cannot tell the format from the file name: {}", path.display()))
+            })?,
+        };
+        let text = self.serialize(format, options.links);
+        std::fs::write(path, text)?;
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for PassDocument {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PassDocument")
+            .field("base_iri", &self.shared.base_iri)
+            .field("load_issues", &self.shared.load_issues.len())
+            .finish()
+    }
+}
+
+/// The file URL of an absolute path, as Java's `Path.toUri()` writes it (the reference resolves relative IRIs
+/// against it): `file:///C:/a%20b/x.owl`.
+pub(crate) fn file_uri(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let text = text.strip_prefix("//?/").unwrap_or(&text);
+    let mut out = String::from("file://");
+    if !text.starts_with('/') {
+        out.push('/');
+    }
+    for c in text.chars() {
+        let keep = c.is_ascii_alphanumeric()
+            || "_-!.~'()*,;:$&+=/@".contains(c)
+            || (!c.is_ascii() && !c.is_whitespace() && !c.is_control());
+        if keep {
+            out.push(c);
+        } else {
+            let mut buf = [0u8; 4];
+            for b in c.encode_utf8(&mut buf).bytes() {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+    }
+    out
+}
+
+/// RDF/XML needs a namespaced root element (rdf:RDF or a typed node); a parser could otherwise read any other XML
+/// file, such as an HTML export, as an empty model.
+fn require_qualified_root(text: &str, name: &str) -> Result<()> {
+    let mut rest = without_bom(text);
+    loop {
+        rest = js_trim_start(rest);
+        let before = rest.len();
+        if rest.starts_with("<?") {
+            rest = slice_after(rest, "?>");
+        } else if rest.starts_with("<!--") {
+            rest = slice_after(rest, "-->");
+        } else if rest.starts_with("<!DOCTYPE") {
+            let bracket = rest.find('[').map_or(-1, |i| i as isize);
+            let close = rest.find('>').map_or(-1, |i| i as isize);
+            rest = if bracket >= 0 && bracket < close { slice_after(rest, "]>") } else { slice(rest, close + 1) };
+        } else {
+            break;
+        }
+        if rest.len() == before {
+            break; // nothing more to skip
+        }
+    }
+    // ^<([^\s/>]+)([^>]*)>
+    if let Some(tag) = rest.strip_prefix('<') {
+        let n = tag.find(|c: char| c.is_whitespace() || c == '/' || c == '>').unwrap_or(tag.len());
+        let tag_name = &tag[..n];
+        if !tag_name.is_empty()
+            && let Some(close) = tag[n..].find('>')
+        {
+            let attributes = &tag[n..n + close];
+            if !tag_name.contains(':') && !declares_default_namespace(attributes) {
+                return Err(Error::unreadable(format!(
+                    "Not a readable RDF_XML document: {name}: the root element <{tag_name}> has no namespace"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `\sxmlns\s*=`
+fn declares_default_namespace(attributes: &str) -> bool {
+    let mut from = 0;
+    while let Some(k) = attributes[from..].find("xmlns") {
+        let at = from + k;
+        from = at + 1;
+        let before_ws = attributes[..at].chars().next_back().is_some_and(char::is_whitespace);
+        let after = attributes[at + 5..].trim_start();
+        if before_ws && after.starts_with('=') {
+            return true;
+        }
+    }
+    false
+}
+
+/// JavaScript's `slice(indexOf(s) + s.length)`: a missing s gives an index of -1.
+fn slice_after<'a>(text: &'a str, s: &str) -> &'a str {
+    let at = text.find(s).map_or(-1, |i| i as isize);
+    slice(text, at + s.len() as isize)
+}
+
+fn slice(text: &str, start: isize) -> &str {
+    if start <= 0 {
+        text
+    } else if start as usize >= text.len() {
+        ""
+    } else {
+        let mut s = start as usize;
+        while !text.is_char_boundary(s) {
+            s += 1;
+        }
+        &text[s..]
+    }
+}
