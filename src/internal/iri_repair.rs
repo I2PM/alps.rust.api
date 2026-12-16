@@ -52,7 +52,7 @@ fn ends_with_ws(text: &str, i: usize) -> bool {
 
 /// Decodes bytes as the reference does (Java's `new String(bytes, charset)`): a byte order mark decides, else the
 /// encoding an XML declaration names, else UTF-8. Bytes that do not fit become U+FFFD. Read: UTF-8, UTF-16 and the
-/// single-byte charsets of `generated/charsets.rs` (ISO-8859-x, windows-125x, KOI8-R/U, IBM437/850, US-ASCII);
+/// single-byte charsets of `generated/charsets.rs` (all of Java's: ISO-8859-x, windows-125x, KOI8, IBM, Mac, ...);
 /// multi-byte charsets (Shift_JIS, EUC-*, GB*, Big5) are read as UTF-8.
 pub(crate) fn decode(data: &[u8]) -> String {
     if data.starts_with(&[0xef, 0xbb, 0xbf]) {
@@ -122,12 +122,14 @@ fn utf16(data: &[u8], big_endian: bool) -> String {
     char::decode_utf16(units).map(|r| r.unwrap_or('\u{FFFD}')).collect()
 }
 
-/// Decodes a single-byte charset as Java does (bytes Java has no character for become U+FFFD).
-fn single_byte(data: &[u8], high: &[u16; 128]) -> String {
+/// Decodes a single-byte charset as Java does (bytes Java has no character for become U+FFFD). The table holds the
+/// characters of bytes 0x80 to 0xFF (the others are ASCII), or of all 256 bytes.
+fn single_byte(data: &[u8], table: &[u16]) -> String {
+    let offset = 256 - table.len();
     data.iter()
-        .map(|&b| match b {
-            0..0x80 => char::from(b),
-            _ => char::from_u32(u32::from(high[usize::from(b - 0x80)])).unwrap_or('\u{FFFD}'),
+        .map(|&b| match usize::from(b).checked_sub(offset) {
+            Some(at) => char::from_u32(u32::from(table[at])).unwrap_or('\u{FFFD}'),
+            None => char::from(b),
         })
         .collect()
 }
