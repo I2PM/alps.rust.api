@@ -32,7 +32,7 @@ pub(crate) fn term(t: &RdfTerm) -> String {
 
 fn term_with(t: &RdfTerm, blanks: Option<&mut BlankLabels>) -> String {
     match t.kind() {
-        TermKind::Iri => format!("<{}>", t.value()),
+        TermKind::Iri => format!("<{}>", escape_iri(t.value())),
         TermKind::BlankNode => match blanks {
             Some(b) => format!("_:{}", b.label(t)),
             None => format!("_:{}", t.value()),
@@ -50,6 +50,20 @@ fn literal(t: &RdfTerm, datatype: impl Fn(&str) -> String) -> String {
     } else {
         format!("{s}^^{}", datatype(t.datatype()))
     }
+}
+
+/// An IRI between `<` and `>` in N-Triples and Turtle, escaped as the reference (Jena) escapes it: `\\uXXXX` for the
+/// characters below 20 (decimal, as Jena does), space, `"<>\\^`{|}` and DEL; everything else as it is.
+fn escape_iri(iri: &str) -> String {
+    let mut out = String::with_capacity(iri.len());
+    for c in iri.chars() {
+        if (c as u32) < 20 || matches!(c, ' ' | '"' | '<' | '>' | '\\' | '^' | '`' | '{' | '|' | '}' | '\u{7F}') {
+            let _ = write!(out, "\\u{:04X}", c as u32);
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn escape_string(value: &str) -> String {
@@ -134,7 +148,7 @@ fn turtle(triples: &[RdfTriple], prefixes: &[(String, String)], blanks: &mut Bla
                 return format!("{p}:{}", &iri[ns.len()..]);
             }
         }
-        format!("<{iri}>")
+        format!("<{}>", escape_iri(iri))
     };
     let name = |t: &RdfTerm, blanks: &mut BlankLabels| match t.kind() {
         TermKind::BlankNode => format!("_:{}", blanks.label(t)),
@@ -223,8 +237,21 @@ fn unwritable_property(iri: &str) -> Option<String> {
     (cut == iri.len()).then(|| iri.to_string())
 }
 
-/// Whether Jena accepts an IRI as a namespace, for the checks that matter for namespaces split from property IRIs:
-/// a scheme, no characters that are never allowed and no incomplete %-escapes; `http(s):` with an authority; `urn:`
+/// Why the reference refuses an IRI in RDF/XML (see [`is_rdf_iri`]).
+fn unwritable_iri(iri: &str) -> String {
+    match iri.chars().find(|&c| is_never_in_iri(c)) {
+        Some(c) => format!("<{iri}> : Bad character in IRI: '{c}' (U+{:04X})", c as u32),
+        None => format!("Not an RDF IRI: <{iri}>"),
+    }
+}
+
+/// Characters an IRI can never hold.
+fn is_never_in_iri(c: char) -> bool {
+    c <= ' ' || c == '\u{7F}' || "<>\"{}|\\^`".contains(c)
+}
+
+/// Whether Jena accepts an IRI in RDF/XML (of a subject or object, or the namespace of a property), for the checks
+/// that matter there (Jena checks more): a scheme, no characters that are never allowed and no incomplete %-escapes; `http(s):` with an authority; `urn:`
 /// (in lower case) with a namespace identifier of RFC 8141 (2 to 32 letters, digits or '-', not at the ends, not
 /// starting with `x-`) and a ':' after it.
 fn is_rdf_iri(iri: &str) -> bool {
@@ -233,7 +260,7 @@ fn is_rdf_iri(iri: &str) -> bool {
     let rest = &iri[colon + 1..];
     let scheme_ok = scheme.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
         && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
-    if !scheme_ok || iri.chars().any(|c| c <= ' ' || "<>\"{}|\\^`".contains(c)) {
+    if !scheme_ok || iri.chars().any(is_never_in_iri) {
         return false;
     }
     let b = iri.as_bytes();
@@ -259,7 +286,12 @@ fn is_rdf_iri(iri: &str) -> bool {
 
 /// A plain RDF/XML serialization: one rdf:Description per subject, properties as elements.
 fn rdf_xml(triples: &[RdfTriple], prefixes: &[(String, String)], blanks: &mut BlankLabels) -> Result<String, String> {
-    // as the reference: the namespaces are checked first, then the local names
+    // as the reference: the IRIs of subjects and objects and the namespaces of properties are checked first, then
+    // the local names of properties
+    let bad_iri = |t: &RdfTerm| (t.is_iri() && !is_rdf_iri(t.value())).then(|| unwritable_iri(t.value()));
+    if let Some(problem) = triples.iter().find_map(|q| bad_iri(&q.subject).or_else(|| bad_iri(&q.object))) {
+        return Err(problem);
+    }
     let problems: Vec<String> = triples.iter().filter_map(|q| unwritable_property(q.predicate.value())).collect();
     if let Some(p) = problems.iter().find(|p| p.starts_with("Not an RDF IRI")).or(problems.first()) {
         return Err(p.clone());
@@ -362,5 +394,16 @@ mod tests {
         ] {
             assert_eq!(unwritable_property(bad).as_deref(), Some(why), "{bad}");
         }
+        assert_eq!(unwritable_iri("http://ex.org/a|b"), "<http://ex.org/a|b> : Bad character in IRI: '|' (U+007C)");
+        assert_eq!(unwritable_iri("urn:x:a"), "Not an RDF IRI: <urn:x:a>");
+        assert!(!is_rdf_iri("urn:x-props:a") && !is_rdf_iri("http:x") && is_rdf_iri("file:///C:/a%20b/x.owl"));
+    }
+
+    #[test]
+    fn escapes_iris_as_the_reference() {
+        // Jena's N-Triples and Turtle writers, checked with Java
+        assert_eq!(escape_iri("http://e/a|b{c}d e"), "http://e/a\\u007Cb\\u007Bc\\u007Dd\\u0020e");
+        assert_eq!(escape_iri("a\u{13}\u{14}\u{7F}\u{80}é😀%"), "a\\u0013\u{14}\\u007F\u{80}é😀%");
+        assert_eq!(escape_iri("\"<>\\^`"), "\\u0022\\u003C\\u003E\\u005C\\u005E\\u0060");
     }
 }
