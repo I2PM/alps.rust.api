@@ -64,21 +64,26 @@ pub(crate) fn parse(text: &str, format: RdfFormat, base_iri: &str) -> Result<Par
             }
         }
         RdfFormat::RdfXml => {
-            let text = utf8_declaration(&iri_repair::rewrite_invalid_ids(text));
+            // XML literals are taken from the source (the parser drops their comments), see xml_literal
+            let prepared = xml_literal::prepare(&utf8_declaration(&iri_repair::rewrite_invalid_ids(text)));
+            let text = &prepared.text;
             let parser = RdfXmlParser::new().lenient().with_base_iri(base_iri).map_err(|e| e.to_string())?;
             let mut it = parser.for_slice(text.as_bytes());
             while let Some(t) = it.next() {
                 let t = t.map_err(|e| e.to_string())?;
                 let mut q = convert.triple(t.subject, t.predicate.as_str(), t.object);
                 if q.object.is_literal() {
-                    if q.object.datatype() == RDF_XML_LITERAL
-                        && let Some(c) = xml_literal::canonical(q.object.value())
-                    {
-                        q.object = RdfTerm::literal(&c, Some(RDF_XML_LITERAL));
+                    if q.object.datatype() == RDF_XML_LITERAL {
+                        let value = q.object.value();
+                        if let Some(c) = xml_literal::resolve(value, &prepared) {
+                            q.object = RdfTerm::literal(c, Some(RDF_XML_LITERAL));
+                        } else if let Some(c) = xml_literal::canonical(value) {
+                            q.object = RdfTerm::literal(&c, Some(RDF_XML_LITERAL));
+                        }
                     }
                     // the reference names the line where the element of the (first) invalid literal ends
                     if !is_valid(&q.object) && !literal_lines.contains_key(q.object.value()) {
-                        let line = line_of_offset(&text, it.buffer_position() as usize);
+                        let line = line_of_offset(text, it.buffer_position() as usize);
                         literal_lines.insert(q.object.value().to_string(), line);
                     }
                 }

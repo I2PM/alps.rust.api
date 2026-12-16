@@ -371,3 +371,61 @@ fn damaged_input_never_panics() {
         let _ = PassDocument::parse_bytes(&bytes, &ParseOptions::new().name("x.owl"));
     }
 }
+
+/// XML literals as the reference reads them (Java's output for this document): comments and processing
+/// instructions kept, only the namespaces in use declared, Jena's escaping, line breaks and attribute white space
+/// normalized, entities of the document's DTD expanded, empty literals read.
+#[test]
+fn reads_xml_literals_as_the_reference() {
+    let xml = [
+        "<?xml version=\"1.0\"?>",
+        "<!DOCTYPE rdf:RDF [ <!ENTITY e \"ent-val\"> ]>",
+        "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:p=\"http://p/\" xmlns:x=\"http://x/\" \
+         xmlns=\"http://d/\">",
+        "<rdf:Description rdf:about=\"http://ex.org/b\">",
+        "  <p:c1 rdf:parseType=\"Literal\"><!-- top --><a xmlns=\"\">x<!--in & <side> --></a><!----></p:c1>",
+        "  <p:c2 rdf:parseType=\"Literal\">line1",
+        "line2<b xmlns=\"\" k=\"v1",
+        "v2\tt\" j=\"&#10;&#9;\">z</b><?pi  some data ?><![CDATA[<cd>&]]></p:c2>",
+        "  <p:c3 rdf:parseType=\"Literal\"><x:q xmlns:y=\"http://y/\" y:a=\"1\"><!-- multi",
+        "line --></x:q></p:c3>",
+        "  <p:c4 rdf:parseType=\"Literal\">&e; <c>&e;</c><!-- e --></p:c4>",
+        "  <p:c5 rdf:ID=\"st\" rdf:parseType=\"Literal\"><d/><!-- reified --></p:c5>",
+        "  <p:c6 rdf:parseType=\"Literal\"></p:c6>",
+        "  <p:c7 rdf:parseType=\"Literal\"/>",
+        "  <p:e1 rdf:parseType=\"Literal\"><a k=\"&#13;&#10;&#9;&lt;&gt;&amp;&quot;'\">&#13;\"&gt;</a></p:e1>",
+        "  <p:e2 rdf:parseType=\"Literal\"><a xml:lang=\"de\" xmlns:z=\"http://z/\"><z:b/><?empty?><?t\tx?></a></p:e2>",
+        "  <p:e3 xmlns:w=\"http://w/\" rdf:parseType=\"Literal\"><w:i>1</w:i><!-- c --></p:e3>",
+        "  <p:e4 rdf:parseType=\"Literal\">  <!-- lead -->  </p:e4>",
+        "</rdf:Description>",
+        "</rdf:RDF>",
+    ]
+    .join("\r\n");
+    let doc = PassDocument::parse(&xml, &ParseOptions::new().format(RdfFormat::RdfXml)).expect("RDF/XML");
+    let nt = doc.serialize(RdfFormat::NTriples, Links::AsStated);
+    let literal = |p: &str| {
+        let prefix = format!("<http://ex.org/b> <http://p/{p}> \"");
+        let line = nt.lines().find(|l| l.starts_with(&prefix)).unwrap_or_else(|| panic!("no {p} in\n{nt}"));
+        line[prefix.len()..line.rfind("\"^^").expect("a typed literal")].to_string()
+    };
+    assert_eq!(literal("c1"), r#"<!-- top --><a>x<!--in & <side> --></a><!---->"#);
+    assert_eq!(literal("c2"), r#"line1\nline2<b j=\"\n\t\" k=\"v1 v2 t\">z</b><?pi some data ?>&lt;cd&gt;&amp;"#);
+    assert_eq!(
+        literal("c3"),
+        r#"<x:q xmlns:x=\"http://x/\" xmlns:y=\"http://y/\" y:a=\"1\"><!-- multi\nline --></x:q>"#
+    );
+    assert_eq!(literal("c4"), r#"ent-val <c xmlns=\"http://d/\">ent-val</c><!-- e -->"#);
+    assert_eq!(literal("c5"), r#"<d xmlns=\"http://d/\"></d><!-- reified -->"#);
+    assert_eq!(literal("c6"), "");
+    assert_eq!(literal("c7"), "");
+    assert_eq!(literal("e1"), r#"<a xmlns=\"http://d/\" k=\"\r\n\t&lt;>&amp;&quot;'\">\r\"&gt;</a>"#);
+    assert_eq!(
+        literal("e2"),
+        r#"<a xmlns=\"http://d/\" xmlns:xml=\"http://www.w3.org/XML/1998/namespace\" xml:lang=\"de\"><z:b xmlns:z=\"http://z/\"></z:b><?empty ?><?t x?></a>"#
+    );
+    assert_eq!(literal("e3"), r#"<w:i xmlns:w=\"http://w/\">1</w:i><!-- c -->"#);
+    assert_eq!(literal("e4"), "  <!-- lead -->  ");
+    assert!(nt.contains(
+        r#"<http://www.w3.org/1999/02/22-rdf-syntax-ns#object> "<d xmlns=\"http://d/\"></d><!-- reified -->""#
+    ));
+}
