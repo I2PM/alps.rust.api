@@ -14,7 +14,7 @@ use crate::generated::{schema, shapes};
 use crate::graph::PassGraph;
 use crate::internal::inference::RDF_TYPE;
 use crate::internal::parsers;
-use crate::internal::text::cmp_ordinal;
+use crate::internal::text::{cmp_ordinal, jena_local_name, jena_namespace};
 use crate::issues::RdfFormat;
 use crate::kinds::{BehaviorKind, ConditionKind, StateKind, SubjectKind, TransitionKind};
 use crate::state::{Filter, State, ViewType, any, t};
@@ -139,12 +139,13 @@ pub(crate) fn validate(state: &State, options: &ValidationOptions) -> Validation
     }
     let mut seen: HashSet<ValidationIssue> = HashSet::new();
     let mut unique: Vec<ValidationIssue> = v.issues.into_iter().filter(|i| seen.insert(i.clone())).collect();
-    // a stable sort: findings that tie keep the order they were found in
+    // ties (one element, several findings of a rule) by message, as the reference does
     unique.sort_by(|a, b| {
         b.severity()
             .cmp(&a.severity())
             .then_with(|| cmp_ordinal(a.rule(), b.rule()))
             .then_with(|| cmp_ordinal(a.element_iri(), b.element_iri()))
+            .then_with(|| cmp_ordinal(a.message(), b.message()))
     });
     ValidationReport::new(unique)
 }
@@ -273,8 +274,8 @@ impl Validator<'_> {
             let message = format!(
                 "{}: is typed {}, which Standard PASS 1.1.0 and ALPS 0.9.0 do not define (in the namespace <{}>)",
                 self.describe_iri(s.value()),
-                local_name(o.value()),
-                namespace(o.value())
+                jena_local_name(o.value()),
+                jena_namespace(o.value())
             );
             self.report(Check::Structure, "unknown-class", Severity::Warning, s.value(), message);
         }
@@ -289,8 +290,8 @@ impl Validator<'_> {
                 if self.has_type(&e, a) && self.has_type(&e, b) {
                     let message = format!(
                         "is both {} and {}, which the ontology declares disjoint",
-                        local_name(a),
-                        local_name(b)
+                        jena_local_name(a),
+                        jena_local_name(b)
                     );
                     self.report_element(Check::Contradictions, "disjoint-types", Severity::Error, &e, &message);
                 }
@@ -306,7 +307,7 @@ impl Validator<'_> {
         for q in sorted_triples(self.raw().triples()) {
             let target = &q.object;
             let p = q.predicate.value();
-            if !target.is_iri() || p == RDF_TYPE || !PASS_NAMESPACES.contains(&namespace(p)) {
+            if !target.is_iri() || p == RDF_TYPE || !PASS_NAMESPACES.contains(&jena_namespace(p)) {
                 continue;
             }
             if !self.tables.object_properties.contains(p) {
@@ -326,7 +327,7 @@ impl Validator<'_> {
                 let core = ranges.iter().any(|r| CORE_KINDS.contains(&self.kind_of(r)));
                 let message = format!(
                     "{} points to <{}>, which is not described in this document",
-                    local_name(p),
+                    jena_local_name(p),
                     target.value()
                 );
                 let severity = if core { Severity::Warning } else { Severity::Info };
@@ -343,7 +344,7 @@ impl Validator<'_> {
             if !has_pass_type {
                 let message = format!(
                     "{} points to <{}>, which has no Standard PASS or ALPS type",
-                    local_name(p),
+                    jena_local_name(p),
                     target.value()
                 );
                 self.report_element(Check::LinkTypes, "link-target-unknown-type", Severity::Info, &subject, &message);
@@ -354,8 +355,8 @@ impl Validator<'_> {
                 if !self.has_type(target, expected) {
                     let message = format!(
                         "{} should point to a {}, but points to {}",
-                        local_name(p),
-                        local_name(expected),
+                        jena_local_name(p),
+                        jena_local_name(expected),
                         self.describe_iri(target.value())
                     );
                     self.report_element(Check::LinkTypes, "link-target-kind", Severity::Warning, &subject, &message);
@@ -611,18 +612,10 @@ fn local_name(iri: &str) -> &str {
     }
 }
 
-/// The IRI up to and including the last '#' or '/' (empty without either).
-fn namespace(iri: &str) -> &str {
-    iri.rfind(['#', '/']).map_or("", |cut| &iri[..=cut])
-}
 
+/// Whether a term is an IRI whose namespace (as Jena splits it) is that of Standard PASS or ALPS.
 fn in_pass_namespace(term: &RdfTerm) -> bool {
-    if !term.is_iri() {
-        return false;
-    }
-    PASS_NAMESPACES
-        .iter()
-        .any(|ns| term.value().strip_prefix(ns).is_some_and(|rest| !rest.is_empty() && !rest.contains(['#', '/'])))
+    term.is_iri() && PASS_NAMESPACES.contains(&jena_namespace(term.value()))
 }
 
 /// Statements in a fixed order (by subject, predicate and object), so that findings that tie are always in the same
@@ -734,9 +727,8 @@ mod tests {
     fn names_like_the_reference() {
         assert_eq!(local_name("http://x/y#z"), "z");
         assert_eq!(local_name("http://x/y/"), "http://x/y/");
-        assert_eq!(namespace("http://x/y#z"), "http://x/y#");
-        assert_eq!(namespace("plain"), "");
         assert!(in_pass_namespace(&RdfTerm::iri(sp::State)));
-        assert!(!in_pass_namespace(&RdfTerm::iri(sp::NS)));
+        assert!(in_pass_namespace(&RdfTerm::iri(sp::NS))); // Jena: the namespace and an empty local name
+        assert!(!in_pass_namespace(&RdfTerm::iri(&format!("{}1Subject", sp::NS))));
     }
 }

@@ -35,6 +35,71 @@ pub(crate) fn local_name(text: &str) -> &str {
     }
 }
 
+/// Where Jena splits an IRI into namespace and local name (`SplitIRI.splitXML`, used by `Resource.getLocalName` and
+/// `getNameSpace`): the local name is the longest tail of XML 1.1 NCName characters that starts with an NCName start
+/// character, and never cuts a `%` escape. Returns a byte offset into `iri`. Java counts UTF-16 code units; characters
+/// above U+FFFF are never name characters, so they behave the same here.
+pub(crate) fn jena_split(iri: &str) -> usize {
+    let units: Vec<u16> = iri.encode_utf16().collect();
+    let len = units.len();
+    if len == 0 {
+        return 0;
+    }
+    let mut i = len - 1;
+    while i >= 1 && is_ncname_char(units[i]) {
+        i -= 1;
+    }
+    let mut j = i + 1;
+    if j >= len {
+        return iri.len();
+    }
+    // never split a %-escape
+    if j >= 2 && units[j - 2] == u16::from(b'%') {
+        j += 1;
+    }
+    if j >= 1 && units[j - 1] == u16::from(b'%') {
+        j += 2;
+        if j > len {
+            return iri.len();
+        }
+    }
+    // the local name starts with an NCName start character ("mailto:me" splits as "mailto:m" and "e")
+    while j < len && !(is_ncname_start(units[j]) && !(j == 7 && iri.starts_with("mailto:"))) {
+        j += 1;
+    }
+    // back from UTF-16 code units to bytes (the split never falls inside a surrogate pair)
+    let mut units_seen = 0;
+    for (at, c) in iri.char_indices() {
+        if units_seen >= j {
+            return at;
+        }
+        units_seen += c.len_utf16();
+    }
+    iri.len()
+}
+
+/// Jena's local name of an IRI (`Resource.getLocalName`), see [`jena_split`].
+pub(crate) fn jena_local_name(iri: &str) -> &str {
+    &iri[jena_split(iri)..]
+}
+
+/// Jena's namespace of an IRI (`Resource.getNameSpace`), see [`jena_split`].
+pub(crate) fn jena_namespace(iri: &str) -> &str {
+    &iri[..jena_split(iri)]
+}
+
+/// An XML 1.1 NCName start character (as Jena's `XML11Char.isXML11NCNameStart`, for one UTF-16 code unit).
+fn is_ncname_start(u: u16) -> bool {
+    matches!(u,
+        0x41..=0x5A | 0x5F | 0x61..=0x7A | 0xC0..=0xD6 | 0xD8..=0xF6 | 0xF8..=0x2FF | 0x370..=0x37D | 0x37F..=0x1FFF
+        | 0x200C..=0x200D | 0x2070..=0x218F | 0x2C00..=0x2FEF | 0x3001..=0xD7FF | 0xF900..=0xFDCF | 0xFDF0..=0xFFFD)
+}
+
+/// An XML 1.1 NCName character (as Jena's `XML11Char.isXML11NCName`, for one UTF-16 code unit).
+fn is_ncname_char(u: u16) -> bool {
+    is_ncname_start(u) || matches!(u, 0x2D..=0x2E | 0x30..=0x39 | 0xB7 | 0x300..=0x36F | 0x203F..=0x2040)
+}
+
 /// The ordinal order of strings in Java, C# and JavaScript: by UTF-16 code units. It differs from Rust's order (by
 /// code points) only between characters above U+FFFF and those from U+E000 to U+FFFF.
 pub(crate) fn cmp_ordinal(a: &str, b: &str) -> Ordering {
@@ -109,5 +174,24 @@ mod tests {
         assert_eq!(js_trim("\u{FEFF} a \u{3000}"), "a");
         assert_eq!(local_name("http://x/y#z"), "z");
         assert_eq!(local_name("plain"), "plain");
+    }
+
+    #[test]
+    fn splits_iris_as_jena() {
+        fn split(iri: &str) -> (&str, &str) {
+            (jena_namespace(iri), jena_local_name(iri))
+        }
+        assert_eq!(split("http://x/y#z"), ("http://x/y#", "z"));
+        assert_eq!(split("http://x/ns#1Subject"), ("http://x/ns#1", "Subject"));
+        assert_eq!(split("http://x/ns#Fully%20Specified"), ("http://x/ns#Fully%20", "Specified"));
+        assert_eq!(split("http://x/ns#%41bc"), ("http://x/ns#%41", "bc"));
+        assert_eq!(split("http://x/ns#\u{dc}ber"), ("http://x/ns#", "\u{dc}ber"));
+        assert_eq!(split("http://x/ns#Sub-ject.v2"), ("http://x/ns#", "Sub-ject.v2"));
+        assert_eq!(split("http://x/ns#_9"), ("http://x/ns#", "_9"));
+        assert_eq!(split("http://x/ns#123"), ("http://x/ns#123", ""));
+        assert_eq!(split("http://x/ns/"), ("http://x/ns/", ""));
+        assert_eq!(split("http://x/\u{1F600}a"), ("http://x/\u{1F600}", "a"));
+        assert_eq!(split("mailto:me"), ("mailto:m", "e"));
+        assert_eq!(split(""), ("", ""));
     }
 }

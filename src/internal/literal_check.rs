@@ -431,8 +431,9 @@ fn short_name(datatype: &str) -> String {
     }
 }
 
+/// The property's local name as Jena gives it (`Property.getLocalName`).
 fn local_name(iri: &str) -> &str {
-    crate::internal::text::local_name(iri)
+    crate::internal::text::jena_local_name(iri)
 }
 
 fn line_of(text: Option<&str>, value: &str) -> usize {
