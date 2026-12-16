@@ -12,10 +12,10 @@
 //! let doc = PassDocument::load("order-process.owl")?; // RDF/XML, JSON-LD, Turtle, N-Triples
 //! for m in doc.process_models() {
 //!     for s in m.subjects() {
-//!         println!("{} {:?}", s.label().unwrap_or_default(), s.kind());
+//!         println!("{} {:?}", s.label(), s.kind());
 //!         for st in s.base_behavior().map(|b| b.states()).unwrap_or_default() {
 //!             for t in st.outgoing_transitions() {
-//!                 println!("  {:?} {:?} -> {:?}", st.label(), t.kind(), t.target().and_then(|x| x.label()));
+//!                 println!("  {} {:?} -> {}", st.label(), t.kind(), t.target().map(|x| x.label()).unwrap_or_default());
 //!             }
 //!         }
 //!     }
@@ -89,3 +89,8 @@ pub use term::{RDF_LANG_STRING, RdfTerm, RdfTriple, TermKind, XSD_STRING};
 
 #[cfg(test)]
 mod tests;
+
+/// The README's examples compile.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;

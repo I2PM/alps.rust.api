@@ -122,9 +122,10 @@ impl PassElement {
         self.read(|s, n| s.labels(n))
     }
 
-    /// The label to show: English if present, else untagged, else any.
-    pub fn label(&self) -> Option<String> {
-        self.read(|s, n| s.label(n))
+    /// The label to show: English if present, else untagged, else any; empty if the element has no label
+    /// ([`labels`](Self::labels) is then empty).
+    pub fn label(&self) -> String {
+        self.read(|s, n| s.label(n)).unwrap_or_default()
     }
 
     /// Sets the label for one language ("" for untagged), replacing any previous label in that language; `None`

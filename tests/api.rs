@@ -149,7 +149,7 @@ fn saves_and_loads_files() -> Result<()> {
         assert_eq!(loaded.base_iri(), "http://example.org/file", "{name}");
         let models = loaded.process_models();
         assert_eq!(models.len(), 1, "{name}");
-        assert_eq!(models[0].subjects()[0].label().as_deref(), Some("Clerk"), "{name}");
+        assert_eq!(models[0].subjects()[0].label(), "Clerk", "{name}");
     }
     assert!(matches!(doc.save(dir.join("m.unknown")), Err(Error::InvalidArgument(_))));
     doc.save_with(dir.join("m.unknown"), &SaveOptions::new().format(RdfFormat::Turtle).links(Links::AsStated))?;
@@ -289,5 +289,85 @@ fn reads_language_tags_and_values_as_the_reference() {
             ("en-US".to_string(), "Customer".to_string())
         ]
     );
-    assert_eq!(s.label().as_deref(), Some("Customer"));
+    assert_eq!(s.label(), "Customer");
+    assert_eq!(doc.element("http://x/m#S").map(|e| e.label()), Some("Customer".to_string()));
+}
+
+/// Damaged files give load issues or errors, never a panic.
+#[test]
+fn damaged_input_never_panics() {
+    let pieces = [
+        "<",
+        ">",
+        "\"",
+        "'",
+        "\\",
+        "&",
+        ";",
+        "#",
+        "@",
+        "^^",
+        "[",
+        "]",
+        "{",
+        "}",
+        ":",
+        " ",
+        "\n",
+        "ä",
+        "😀",
+        "\u{FEFF}",
+        "<?xml version=\"1.0\" encoding=\"latin1\"?>",
+        "<!DOCTYPE r [<!ENTITY e \"a b\">]>",
+        "&e;",
+        "<!ENTITY x '%'>",
+        "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">",
+        "</rdf:RDF>",
+        "rdf:about=\"x y\"",
+        "rdf:ID=\"a b\"",
+        " rdf:resource='",
+        "rdf:parseType=\"Literal\"",
+        "<p:a xmlns:p=\"http://p#\">",
+        "</p:a>",
+        "{\"@id\": \"a b\", ",
+        "\"@context\": {\"x\": \"http://x y/\"}",
+        "}",
+        "[",
+        "]",
+        ",",
+        "\"x\"^^<http://www.w3.org/2001/XMLSchema#int>",
+        "<http://x/a b>",
+        "<http://x/a>",
+        "\"\"\"",
+        "@prefix p: <http://p#> .",
+        "p:a",
+        ".",
+        "_:b",
+        "\\u00",
+        "\\U0001F600",
+        "%",
+        "%2",
+        "xml:lang=\"EN-us\"",
+        "\r",
+    ];
+    let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for round in 0..20000 {
+        let n = (next() % 25) as usize;
+        let text: String = (0..n).map(|_| pieces[(next() % pieces.len() as u64) as usize]).collect();
+        let format = [RdfFormat::RdfXml, RdfFormat::Turtle, RdfFormat::NTriples, RdfFormat::JsonLd][round % 4];
+        for options in [ParseOptions::new().format(format), ParseOptions::new().name("x.owl")] {
+            if let Ok(doc) = PassDocument::parse(&text, &options) {
+                let _ = common::reading(&doc);
+                let _ = doc.serialize(RdfFormat::RdfXml, Links::BothDirections);
+            }
+        }
+        let bytes: Vec<u8> = text.bytes().map(|b| if next() % 7 == 0 { (next() % 256) as u8 } else { b }).collect();
+        let _ = PassDocument::parse_bytes(&bytes, &ParseOptions::new().name("x.owl"));
+    }
 }

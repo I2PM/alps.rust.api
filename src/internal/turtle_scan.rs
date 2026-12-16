@@ -130,7 +130,7 @@ fn escape(s: &str) -> (usize, Option<char>) {
         Some(b'\\') => (2, Some('\\')),
         Some(b'u') => hex(4),
         Some(b'U') => hex(8),
-        Some(_) => (2.min(s.len()), None),
+        Some(_) => (1 + s[1..].chars().next().map_or(0, char::len_utf8), None),
         None => (1, None),
     }
 }

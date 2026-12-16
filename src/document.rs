@@ -40,7 +40,7 @@ struct Shared {
 /// let doc = PassDocument::load("order-process.owl")?;
 /// for m in doc.process_models() {
 ///     for s in m.subjects() {
-///         println!("{} {:?}", s.label().unwrap_or_default(), s.kind());
+///         println!("{} {:?}", s.label(), s.kind());
 ///     }
 /// }
 /// # Ok(())

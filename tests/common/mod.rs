@@ -126,7 +126,7 @@ fn one_line(s: &str) -> String {
 }
 
 fn label(e: &PassElement) -> String {
-    e.label().map_or(String::new(), |l| format!(" \"{}\"", one_line(&l)))
+    if e.labels().is_empty() { String::new() } else { format!(" \"{}\"", one_line(&e.label())) }
 }
 
 fn iri<T: ElementView>(e: Option<&T>) -> String {

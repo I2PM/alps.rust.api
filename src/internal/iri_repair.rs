@@ -398,7 +398,12 @@ pub(crate) fn rewrite_invalid_ids(text: &str) -> String {
     for (start, end) in attribute_values(text, &prefixes) {
         // the attribute's name ends before the white space, '=' and quote in front of the value
         let head = text[..start - 1].trim_end_matches(|c: char| is_js_whitespace(c) || c == '=');
-        let name_start = head.rfind(|c: char| !(c.is_ascii() && is_qname(c as u8))).map_or(0, |i| i + 1);
+        let name_start = head
+            .char_indices()
+            .rev()
+            .take_while(|&(_, c)| c.is_ascii() && is_qname(c as u8))
+            .last()
+            .map_or(head.len(), |(i, _)| i);
         let Some((prefix, "ID")) = head[name_start..].split_once(':') else { continue };
         let value = &text[start..end];
         if is_nc_name(value) || name_start < pos {
@@ -479,10 +484,10 @@ fn percent_references(s: &str) -> String {
     let mut i = 0;
     while i < s.len() {
         let rest = &s[i..];
-        if rest.len() >= 5 && rest[..5].eq_ignore_ascii_case("&#37;") {
+        if rest.len() >= 5 && rest.as_bytes()[..5].eq_ignore_ascii_case(b"&#37;") {
             out.push('%');
             i += 5;
-        } else if rest.len() >= 6 && rest[..6].eq_ignore_ascii_case("&#x25;") {
+        } else if rest.len() >= 6 && rest.as_bytes()[..6].eq_ignore_ascii_case(b"&#x25;") {
             out.push('%');
             i += 6;
         } else {

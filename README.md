@@ -23,17 +23,12 @@ fn main() -> alps_api::Result<()> {
 
     for model in doc.process_models() {
         for subject in model.subjects() {
-            println!("{:?} {:?} {}", subject.label(), subject.kind(), subject.is_start_subject());
+            println!("{} {:?} {}", subject.label(), subject.kind(), subject.is_start_subject());
             for state in subject.base_behavior().map(|b| b.states()).unwrap_or_default() {
                 for t in state.outgoing_transitions() {
-                    println!(
-                        "  {:?} {:?} -> {:?} {:?} {:?}",
-                        state.label(),
-                        t.kind(),
-                        t.target().and_then(|s| s.label()),
-                        t.message_type().and_then(|m| m.label()),
-                        t.partner().and_then(|p| p.label())
-                    );
+                    let target = t.target().map(|s| s.label()).unwrap_or_default();
+                    let message = t.message_type().map(|m| m.label()).unwrap_or_default();
+                    println!("  {} {:?} -> {target} {message}", state.label(), t.kind());
                 }
             }
         }
