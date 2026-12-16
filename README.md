@@ -8,10 +8,14 @@ of [alps.java.api](https://github.com/I2PM/alps.java.api) (the reference),
 [alps.typescript.api](https://github.com/I2PM/alps.typescript.api) and alps.net.api, and reads models exactly as they
 do. It is built on the [oxigraph](https://github.com/oxigraph/oxigraph) parsers (oxttl, oxrdfxml, oxjsonld).
 
-> **Status: in development (0.1.0-dev), not released; feature parity with the other libraries.** Loading, IRI
-> repair, the literal check, load issues, inference, the typed views, editing, saving, validation, snapshots, SiSi
-> and the model check work, and give exactly the results of the reference on the shared conformance suite (every
-> file of its 31 models and 3 scenarios) and on 30 real models. The API may still change.
+Version 1.1.1 has feature parity with alps.java.api 1.1.1: loading, IRI repair, the literal check, load issues,
+inference, the typed views, editing, saving, validation, snapshots, SiSi and the model check give exactly the results
+of the reference on the shared conformance suite (every file of its 40 models and 3 scenarios) and on 30 real models.
+
+```toml
+[dependencies]
+alps-api = "1.1.1"
+```
 
 ## Quick start
 
@@ -205,8 +209,9 @@ does not hold the labels of the category classes.
 - Editing that keeps the model consistent and writes what the PASS tools write; cascading delete.
 - Tolerant loading: invalid IRIs are repaired the same way as in the other libraries and reported, or refused with
   `IriHandling::Strict`; values that do not match their datatype are kept and reported (`doc.load_issues()`).
-- Read as the reference (Apache Jena) reads: the encodings Java decodes, language tags in Jena's case (`de-DE`), XML
-  literals in exclusive canonical form, only the default graph of JSON-LD, Turtle IRIs with characters such as `|` or
+- Read as the reference (Apache Jena) reads: the encodings Java decodes (UTF-8, UTF-16 and the single-byte
+  charsets: ISO-8859-x, windows-125x, KOI8-R/U, IBM437/850), language tags in Jena's case (`de-DE`), XML literals in
+  Jena's canonical form with their comments, IRIs split into namespace and local name as Jena splits them, only the default graph of JSON-LD, Turtle IRIs with characters such as `|` or
   `{`, and the line numbers of invalid literals from where Jena's parser reports them.
 - `standard_pass` and `alps`: the IRIs of all ontology terms, named as in the other libraries
   (`standard_pass::hasModelComponentID`).
@@ -224,21 +229,21 @@ does not hold the labels of the category classes.
 
 `tests/conformance.rs` checks the library against the shared conformance suite,
 [alps.conformance](https://github.com/I2PM/alps.conformance) (found next to this repository or through
-`ALPS_CONFORMANCE`): for each of its 31 models every file of the suite (load issues, reading, snapshot, validation,
+`ALPS_CONFORMANCE`): for each of its 40 models every file of the suite (load issues, reading, snapshot, validation,
 and SiSi's subjects, end states, findings and both model checks), and the statements every editing scenario saves.
 Every file is compared byte for byte. `tests/real_models.rs` does the same for folders of real models (see the
 comment in the file); on 2026-12-16 all files of all 30 real models were the same as in Java.
 
 Known differences from the reference:
 
-- Comments inside XML literals (`rdf:parseType="Literal"`) are lost: the RDF/XML parser drops them, Jena keeps them.
-- Encodings other than UTF-8, UTF-16, ISO-8859-1, US-ASCII and windows-1252 in an XML declaration are read as UTF-8.
-- When several invalid literals have the same value and line, their order can differ (Jena's order is that of its
-  hash tables). The same holds for validation findings that tie in severity, rule and element.
+- Multi-byte charsets named in an XML declaration (Shift_JIS, EUC-JP, EUC-KR, GBK, GB18030, Big5 and the like) are
+  read as UTF-8; Java decodes them.
+- When several invalid literals have the same value and line but different datatypes, their order can differ (Jena's
+  order is that of its hash tables).
 
 ## Development
 
-The toolchain needs nothing but Rust (edition 2024, Rust 1.85 or later).
+The toolchain needs nothing but Rust (edition 2024, Rust 1.88 or later).
 
 ```sh
 cargo build
@@ -247,6 +252,7 @@ cargo test --release --lib       # also checks that editing 1,000 states takes w
 ALPS_COMPARE="<models>=<expected>;..." cargo test --test real_models   # real models, see tests/real_models.rs
 cargo clippy --all-targets && cargo fmt --check
 node tools/generate.mjs          # after replacing an ontology or the shapes in resources/
+java tools/CharsetTables.java    # writes src/generated/charsets.rs from Java's charsets
 ```
 
 `.cargo/config.toml` selects getrandom's legacy Windows backend for the `x86_64-pc-windows-gnu` target, because a

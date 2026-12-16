@@ -1,15 +1,17 @@
 [package]
 name = "alps-api"
-version = "0.1.0-dev"
+version = "1.1.1"
 edition = "2024"
-rust-version = "1.85"
-description = "Load, inspect, edit and save subject-oriented process models (PASS / ALPS ontologies, OWL/RDF)"
+rust-version = "1.88"
+description = "Load, inspect, edit, validate and simulate subject-oriented process models (PASS / ALPS ontologies, OWL/RDF)"
+authors = ["Matthes Elstermann"]
 license = "MIT"
 readme = "README.md"
-keywords = ["pass", "alps", "owl", "rdf", "process-model"]
-categories = ["parser-implementations"]
-publish = false
-exclude = ["tools/", "resources/"]
+repository = "https://github.com/I2PM/alps.rust.api"
+documentation = "https://docs.rs/alps-api"
+keywords = ["pass", "s-bpm", "owl", "rdf", "process-model"]
+categories = ["parser-implementations", "simulation"]
+include = ["/src/**/*.rs", "/Cargo.toml", "/README.md", "/CHANGELOG.md", "/LICENSE"]
 
 [lib]
 name = "alps_api"
