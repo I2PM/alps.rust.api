@@ -400,7 +400,17 @@ pub fn run_scenario(suite: &Path, scenario_file: &Path) -> Result<PassDocument> 
                     kind,
                 )?;
             }
-            "set_priority" => el::<ModelLayer>(any("element")).set_priority(Some(int_value())),
+            "set_priority" => {
+                let e = any("element");
+                let value = Some(int_value());
+                if let Some(l) = e.cast::<ModelLayer>() {
+                    l.set_priority(value);
+                } else if let Some(b) = e.cast::<SubjectBehavior>() {
+                    b.set_priority(value);
+                } else {
+                    el::<Transition>(e).set_priority(value);
+                }
+            }
             "set_start_subject" => el::<Subject>(any("element")).set_start_subject(bool_value()),
             "set_maximum_instances" => el::<Subject>(any("element")).set_maximum_instances(Some(int_value())),
             "set_extended_subject" => el::<Subject>(any("element")).set_extended_subject(Some(&el(any("target"))))?,

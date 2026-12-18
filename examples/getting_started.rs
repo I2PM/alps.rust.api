@@ -13,7 +13,6 @@ fn main() -> alps_api::Result<()> {
     let doc = PassDocument::create("http://example.org/order");
     let model = doc.create_process_model("OrderProcess")?;
     let layer = model.create_layer("BaseLayer", LayerKind::Standard)?;
-    layer.set_priority(Some(1));
 
     let customer = layer.create_subject("Customer", SubjectKind::FullySpecified)?;
     customer.set_label(Some("Customer"), "en");
@@ -81,7 +80,7 @@ fn main() -> alps_api::Result<()> {
     // [/read]
 
     // [find]
-    let found = loaded.element_by_id("Customer").and_then(|e| e.cast::<Subject>()).expect("no subject Customer");
+    let found = loaded.element_by_id_of::<Subject>("Customer").expect("no subject Customer");
     for (language, text) in found.labels() {
         println!("{language}: {text}");
     }
@@ -94,8 +93,7 @@ fn main() -> alps_api::Result<()> {
     // [/find]
 
     // [validate]
-    let shop_sbd =
-        loaded.element_by_id("SBD_Shop").and_then(|e| e.cast::<SubjectBehavior>()).expect("no behavior SBD_Shop");
+    let shop_sbd = loaded.element_by_id_of::<SubjectBehavior>("SBD_Shop").expect("no behavior SBD_Shop");
     let check_stock = shop_sbd.create_state("CheckStock", StateKind::Do)?; // not connected yet
     let report = loaded.validate();
     println!("conforms: {}", report.conforms());
@@ -105,8 +103,7 @@ fn main() -> alps_api::Result<()> {
     // [/validate]
 
     // [fix]
-    let order_received =
-        loaded.element_by_id("OrderReceived").and_then(|e| e.cast::<Transition>()).expect("no transition");
+    let order_received = loaded.element_by_id_of::<Transition>("OrderReceived").expect("no transition");
     let send_delivery_state = order_received.target().expect("no target");
     order_received.set_target(Some(&check_stock))?;
     shop_sbd.create_transition("StockChecked", &check_stock, &send_delivery_state, None)?;

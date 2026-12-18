@@ -300,8 +300,15 @@ impl PassDocument {
 
     /// The element whose hasModelComponentID equals the id; with several, the one with the smallest IRI.
     pub fn element_by_id(&self, id: &str) -> Option<PassElement> {
-        let node = self.lock().element_by_id(id);
-        node.map(|n| PassElement::new(self.clone(), n))
+        self.element_by_id_of::<PassElement>(id)
+    }
+
+    /// The element of a kind whose hasModelComponentID equals the id, e.g.
+    /// `doc.element_by_id_of::<Subject>("Customer")`; if several have it, the one with the smallest IRI. `None` if
+    /// no element of that kind has the ID.
+    pub fn element_by_id_of<T: ElementView>(&self, id: &str) -> Option<T> {
+        let node = self.lock().element_by_id(id, T::accepts);
+        node.map(|n| T::wrap(PassElement::new(self.clone(), n)))
     }
 
     /// The label of any resource, e.g. a class the model defines (rdfs:label, else hasModelComponentLabel).

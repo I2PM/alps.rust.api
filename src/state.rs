@@ -498,11 +498,12 @@ impl State {
         self.is_v(&node, sp::PASSProcessModelElement).then_some(node)
     }
 
-    /// The element whose hasModelComponentID equals the id; with several, the one with the smallest IRI.
-    pub(crate) fn element_by_id(&self, id: &str) -> Option<RdfTerm> {
+    /// The element whose hasModelComponentID equals the id and that passes the filter; with several, the one with
+    /// the smallest IRI.
+    pub(crate) fn element_by_id(&self, id: &str, f: Filter) -> Option<RdfTerm> {
         let mut best: Option<RdfTerm> = None;
         for s in self.raw.find(None, Some(&t(sp::hasModelComponentID)), None) {
-            if !s.subject.is_iri() || !s.object.is_literal() || s.object.value() != id {
+            if !s.subject.is_iri() || !s.object.is_literal() || s.object.value() != id || !f(self.view(&s.subject)) {
                 continue;
             }
             if best.as_ref().is_none_or(|b| cmp_ordinal(s.subject.value(), b.value()).is_lt()) {
@@ -698,8 +699,11 @@ impl State {
     }
 
     pub(crate) fn create_layer(&mut self, model: &RdfTerm, id: &str, kind: LayerKind) -> Result<RdfTerm> {
+        // The PASS tools number the layers of a model 1, 2, ... in the order they are created.
+        let priority = self.layers(model).iter().map(|l| self.priority(l).unwrap_or(0)).max().unwrap_or(0) + 1;
         let layer = self.create_element(id, kind.class_iri().unwrap_or(alps::ModelLayer))?;
         self.link(model, sp::contains, &layer);
+        self.set_priority(&layer, Some(priority));
         Ok(layer)
     }
 
@@ -753,8 +757,8 @@ impl State {
         self.set_integer(s, sp::hasMaximumSubjectInstanceRestriction, value, "nonNegativeInteger");
     }
 
-    pub(crate) fn set_priority(&mut self, layer: &RdfTerm, value: Option<i32>) {
-        self.set_integer(layer, sp::hasPriorityNumber, value, "positiveInteger");
+    pub(crate) fn set_priority(&mut self, node: &RdfTerm, value: Option<i32>) {
+        self.set_integer(node, sp::hasPriorityNumber, value, "positiveInteger");
     }
 
     pub(crate) fn behaviors(&self, s: &RdfTerm) -> Vec<RdfTerm> {
@@ -784,6 +788,7 @@ impl State {
         for c in containers {
             self.link(&c, sp::contains, &behavior);
         }
+        self.set_priority(&behavior, Some(1)); // as the PASS tools write it
         Ok(behavior)
     }
 

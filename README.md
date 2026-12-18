@@ -192,7 +192,8 @@ does not hold the labels of the category classes.
 - Element views are cheap handles too: the document and the element's IRI. `PassElement` is any element; the typed
   views (`ProcessModel`, `ModelLayer`, `Subject`, `SubjectBehavior`, `State`, `Transition`, `TransitionCondition`,
   `MessageSpecification`, `MessageExchange`) dereference to it, and `ProcessModel` and `ModelLayer` to
-  `InteractionContainer` first. `element.cast::<Subject>()` and `doc.elements_of::<State>()` ask for a kind.
+  `InteractionContainer` first. `element.cast::<Subject>()`, `doc.elements_of::<State>()` and
+  `doc.element_by_id_of::<Subject>("Customer")` ask for a kind.
 - Every view reads the document, so changes are visible at once through all handles. Lists are sorted by IRI.
 - One error type, `alps_api::Error`, and `alps_api::Result`. Bad input files never panic: they give load issues or
   `Error::Unreadable`, exactly where the reference does.

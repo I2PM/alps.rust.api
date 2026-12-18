@@ -24,13 +24,14 @@ fn parse_ttl() -> PassDocument {
 }
 
 fn by_id<T: ElementView>(doc: &PassDocument, id: &str) -> T {
-    doc.element_by_id(id).and_then(|e| e.cast::<T>()).unwrap_or_else(|| panic!("no element {id} of that kind"))
+    doc.element_by_id_of::<T>(id).unwrap_or_else(|| panic!("no element {id} of that kind"))
 }
 
 #[test]
 fn parses_text_and_reads_links_from_both_ends() {
     let doc = parse_ttl();
     assert!(doc.element_by_id("S").unwrap().cast::<Subject>().is_some());
+    assert!(doc.element_by_id_of::<Subject>("S").is_some());
     let a: State = by_id(&doc, "A");
     let out: Vec<String> = a.outgoing_transitions().iter().map(|t| t.iri().to_string()).collect();
     assert_eq!(out, ["http://example.org/m#T"]);
@@ -131,6 +132,53 @@ fn creates_edits_and_saves_in_every_format() -> Result<()> {
     )?;
     assert!(both.len() > doc.len(), "both directions add the reverse links");
     assert_eq!(common::reading(&both), common::reading(&doc));
+    Ok(())
+}
+
+#[test]
+fn new_layers_and_behaviors_get_priorities() -> Result<()> {
+    let doc = PassDocument::create("http://example.org/new");
+    let model = doc.create_process_model("Model")?;
+    let layer = model.create_layer("Base", LayerKind::Base)?;
+    let shop = layer.create_subject("Shop", SubjectKind::FullySpecified)?;
+    let sbd = shop.create_base_behavior("SBD")?;
+    let a = sbd.create_state("A", StateKind::Do)?;
+    let b = sbd.create_state("B", StateKind::Do)?;
+    let ab = sbd.create_transition("AB", &a, &b, None)?;
+    // As the PASS tools write it: layers numbered in creation order, behaviors 1
+    assert_eq!(layer.priority(), Some(1));
+    assert_eq!(model.create_layer("Extension", LayerKind::Extension)?.priority(), Some(2));
+    layer.set_priority(Some(7));
+    assert_eq!(model.create_layer("Third", LayerKind::Standard)?.priority(), Some(8));
+    assert_eq!(sbd.priority(), Some(1));
+    sbd.set_priority(Some(3));
+    assert_eq!(sbd.priority(), Some(3));
+    assert_eq!(ab.priority(), None);
+    ab.set_priority(Some(2));
+    assert_eq!(ab.priority(), Some(2));
+    assert!(doc.validate().of_rule("behavior-priority").is_empty());
+    assert!(doc.validate().of_rule("layer-priority").is_empty());
+    sbd.set_priority(None);
+    assert_eq!(sbd.priority(), None);
+    Ok(())
+}
+
+#[test]
+fn finds_elements_by_id_and_kind() -> Result<()> {
+    let doc = PassDocument::create("http://example.org/new");
+    let layer = doc.create_process_model("Model")?.create_layer("Base", LayerKind::Base)?;
+    let customer = layer.create_subject("Customer", SubjectKind::FullySpecified)?;
+    let sbd = customer.create_base_behavior("SBD_Customer")?;
+    assert_eq!(doc.element_by_id_of::<Subject>("Customer"), Some(customer.clone()));
+    assert_eq!(doc.element_by_id_of::<SubjectBehavior>("SBD_Customer"), Some(sbd.clone()));
+    assert_eq!(doc.element_by_id_of::<State>("Customer"), None, "not of that kind");
+    assert_eq!(doc.element_by_id_of::<Subject>("Nobody"), None);
+    // Several elements with one ID: of those of the kind, the one with the smallest IRI
+    let dup = sbd.create_state("Dup", StateKind::Do)?;
+    dup.set_id(Some("Customer"));
+    assert_eq!(doc.element_by_id_of::<Subject>("Customer"), Some(customer.clone()));
+    assert_eq!(doc.element_by_id_of::<State>("Customer"), Some(dup.clone()));
+    assert_eq!(doc.element_by_id("Customer"), Some(customer.as_element().clone()), "smallest IRI of all");
     Ok(())
 }
 

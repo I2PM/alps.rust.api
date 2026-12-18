@@ -462,12 +462,13 @@ impl ModelLayer {
         self.wrap_one(node)
     }
 
-    /// The priority number (hasPriorityNumber).
+    /// The priority number (hasPriorityNumber). A new layer gets the next number in its process model (1 for the
+    /// first), as the PASS tools write it.
     pub fn priority(&self) -> Option<i32> {
         self.read(|s, n| s.priority(n))
     }
 
-    /// Sets the priority number, as an xsd:positiveInteger; `None` removes it.
+    /// Sets the priority number, as an xsd:positiveInteger, replacing the previous one; `None` removes it.
     pub fn set_priority(&self, priority: Option<i32>) {
         self.write(|s, n| s.set_priority(n, priority));
     }
@@ -632,9 +633,14 @@ impl SubjectBehavior {
         self.wrap_one(node)
     }
 
-    /// The priority number (hasPriorityNumber).
+    /// The priority number (hasPriorityNumber). New behaviors get 1, as the PASS tools write it.
     pub fn priority(&self) -> Option<i32> {
         self.read(|s, n| s.priority(n))
+    }
+
+    /// Sets the priority number, as an xsd:positiveInteger, replacing the previous one; `None` removes it.
+    pub fn set_priority(&self, priority: Option<i32>) {
+        self.write(|s, n| s.set_priority(n, priority));
     }
 
     /// The states of the behavior.
@@ -868,6 +874,11 @@ impl Transition {
     /// The priority number (hasPriorityNumber).
     pub fn priority(&self) -> Option<i32> {
         self.read(|s, n| s.priority(n))
+    }
+
+    /// Sets the priority number, as an xsd:positiveInteger, replacing the previous one; `None` removes it.
+    pub fn set_priority(&self, priority: Option<i32>) {
+        self.write(|s, n| s.set_priority(n, priority));
     }
 
     /// The source state.

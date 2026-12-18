@@ -67,7 +67,6 @@ subjects and the two kinds of message:
 let doc = PassDocument::create("http://example.org/order");
 let model = doc.create_process_model("OrderProcess")?;
 let layer = model.create_layer("BaseLayer", LayerKind::Standard)?;
-layer.set_priority(Some(1));
 
 let customer = layer.create_subject("Customer", SubjectKind::FullySpecified)?;
 customer.set_label(Some("Customer"), "en");
@@ -179,11 +178,12 @@ start at the initial state and follow the transitions, as in step 9.
 
 ## 6. Find elements
 
-Every element can be found by its ID. `cast::<...>()` gives it the type you expect:
+Every element can be found by its ID. Give the kind you expect, and you get an element of that type, or `None` if
+there is none of that kind:
 
 <!-- snippet: find -->
 ```rust,ignore
-let found = loaded.element_by_id("Customer").and_then(|e| e.cast::<Subject>()).expect("no subject Customer");
+let found = loaded.element_by_id_of::<Subject>("Customer").expect("no subject Customer");
 for (language, text) in found.labels() {
     println!("{language}: {text}");
 }
@@ -212,8 +212,7 @@ validate the model:
 
 <!-- snippet: validate -->
 ```rust,ignore
-let shop_sbd =
-    loaded.element_by_id("SBD_Shop").and_then(|e| e.cast::<SubjectBehavior>()).expect("no behavior SBD_Shop");
+let shop_sbd = loaded.element_by_id_of::<SubjectBehavior>("SBD_Shop").expect("no behavior SBD_Shop");
 let check_stock = shop_sbd.create_state("CheckStock", StateKind::Do)?; // not connected yet
 let report = loaded.validate();
 println!("conforms: {}", report.conforms());
@@ -226,8 +225,6 @@ for issue in report.issues() {
 conforms: true
 WARNING state-dead-end: State 'CheckStock': has no outgoing transition and is not an end state
 WARNING state-unreachable: State 'CheckStock': cannot be reached from the initial state of its behavior
-INFO behavior-priority: SubjectBehavior 'SBD_Customer': A behavior should have exactly one priority number
-INFO behavior-priority: SubjectBehavior 'SBD_Shop': A behavior should have exactly one priority number
 ```
 
 Each finding has a severity, a rule name and a message:
@@ -235,8 +232,7 @@ Each finding has a severity, a rule name and a message:
 - `ERROR`: the model breaks a rule of PASS, for example a state that is both a send state and an end state. A model
   *conforms* if it has no errors.
 - `WARNING`: probably a mistake, or something unfinished, like the new state here.
-- `INFO`: unusual, but it may be intended. Here: the behaviors have no priority number, which only matters for models
-  with several behaviors per subject.
+- `INFO`: unusual, but it may be intended.
 
 Validation only reads the model; it never changes it. The [README](../README.md#validation) shows how to choose
 checks, switch rules off, and validate automatically on loading or saving.
@@ -248,8 +244,7 @@ sending the delivery. Then validate again and save:
 
 <!-- snippet: fix -->
 ```rust,ignore
-let order_received =
-    loaded.element_by_id("OrderReceived").and_then(|e| e.cast::<Transition>()).expect("no transition");
+let order_received = loaded.element_by_id_of::<Transition>("OrderReceived").expect("no transition");
 let send_delivery_state = order_received.target().expect("no target");
 order_received.set_target(Some(&check_stock))?;
 shop_sbd.create_transition("StockChecked", &check_stock, &send_delivery_state, None)?;
@@ -259,10 +254,10 @@ loaded.save(folder.join("order-process.owl"))?;
 ```
 
 ```text
-conforms: true, issues: 2
+conforms: true, issues: 0
 ```
 
-The two warnings are gone; the two `INFO` findings remain. Changes keep the model consistent: `set_target` replaces
+The warnings are gone. Changes keep the model consistent: `set_target` replaces
 the old target in both directions of the link, and `element.delete()` removes an element with everything that only
 exists for it (a deleted state takes its transitions along, a deleted subject its behaviors and message exchanges).
 
@@ -333,9 +328,7 @@ Order from Customer to Shop
 conforms: true
 WARNING state-dead-end: State 'CheckStock': has no outgoing transition and is not an end state
 WARNING state-unreachable: State 'CheckStock': cannot be reached from the initial state of its behavior
-INFO behavior-priority: SubjectBehavior 'SBD_Customer': A behavior should have exactly one priority number
-INFO behavior-priority: SubjectBehavior 'SBD_Shop': A behavior should have exactly one priority number
-conforms: true, issues: 2
+conforms: true, issues: 0
 Order is received by Shop in AwaitOrder
 Customer: SendOrder -> AwaitDelivery -> Enjoy
 Delivery is received by Customer in AwaitDelivery
