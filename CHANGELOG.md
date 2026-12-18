@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- New: [Getting started](docs/GETTING_STARTED.md), a tutorial whose program and output a test keeps up to date.
+
 ## 1.1.1 (2026-12-16)
 
 The first release of `alps-api`, the Rust counterpart of [alps.java.api](https://github.com/I2PM/alps.java.api) 1.1.1

@@ -19,7 +19,12 @@ alps-api = { git = "https://github.com/I2PM/alps.rust.api", tag = "v1.1.1" }
 
 (Once the crate is on crates.io, `alps-api = "1.1.1"` is enough.)
 
+**New to the library?** [Getting started](https://github.com/I2PM/alps.rust.api/blob/main/docs/GETTING_STARTED.md) builds, saves, loads, checks and walks through a
+small process model in about 15 minutes.
+
 ## Quick start
+
+A longer introduction, step by step, is [Getting started](https://github.com/I2PM/alps.rust.api/blob/main/docs/GETTING_STARTED.md).
 
 ```rust,no_run
 use alps_api::{LayerKind, Links, PassDocument, RdfFormat, StateKind, SubjectKind};

@@ -47,11 +47,9 @@ pub fn document_files(doc: &PassDocument) -> Vec<(String, String)> {
         ("snapshot.txt".to_string(), text(models.iter().flat_map(snapshot))),
         ("validation.txt".to_string(), text(validation)),
     ];
-    // the files of SiSi and the model check per model, sorted by IRI (sisi/ for one model, else sisi-<id>/)
-    let mut sorted = models.clone();
-    sorted.sort_by(|a, b| a.iri().encode_utf16().cmp(b.iri().encode_utf16()));
-    for m in &sorted {
-        let folder = if sorted.len() == 1 {
+    // the files of SiSi and the model check per model, in the library's order (sisi/ for one model, else sisi-<id>/)
+    for m in &models {
+        let folder = if models.len() == 1 {
             "sisi".to_string()
         } else {
             let id = m.id().filter(|i| !i.is_empty()).unwrap_or_else(|| m.iri().to_string());
@@ -139,11 +137,9 @@ fn snap_iri<'a, T: std::ops::Deref<Target = ElementSnapshot<'a>>>(e: Option<T>) 
     e.map_or("-".to_string(), |e| e.iri().to_string())
 }
 
-/// `[iri1,iri2]`, sorted by UTF-16 code units.
+/// `[iri1,iri2]`, in the order the library returns them (the suite checks that order).
 fn snaps<'a, T: std::ops::Deref<Target = ElementSnapshot<'a>>>(list: &[T]) -> String {
-    let mut v: Vec<Vec<u16>> = list.iter().map(|e| e.iri().encode_utf16().collect()).collect();
-    v.sort();
-    let v: Vec<String> = v.iter().map(|u| String::from_utf16_lossy(u)).collect();
+    let v: Vec<&str> = list.iter().map(|e| e.iri()).collect();
     format!("[{}]", v.join(","))
 }
 
@@ -238,11 +234,9 @@ fn iri<T: ElementView>(e: Option<&T>) -> String {
     e.map_or("-".to_string(), |e| e.as_element().iri().to_string())
 }
 
-/// `[iri1,iri2]`, sorted by UTF-16 code units as in the other libraries.
+/// `[iri1,iri2]`, in the order the library returns them (the suite checks that order).
 fn iris<T: ElementView>(list: &[T]) -> String {
-    let mut v: Vec<Vec<u16>> = list.iter().map(|e| e.as_element().iri().encode_utf16().collect()).collect();
-    v.sort();
-    let v: Vec<String> = v.iter().map(|u| String::from_utf16_lossy(u)).collect();
+    let v: Vec<&str> = list.iter().map(|e| e.as_element().iri()).collect();
     format!("[{}]", v.join(","))
 }
 
