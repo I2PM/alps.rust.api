@@ -32,9 +32,9 @@ pub(crate) fn parse(text: &str, format: RdfFormat, base_iri: &str) -> Result<Par
     let mut literal_lines = HashMap::new();
     let mut convert = Converter::default();
     match format {
-        RdfFormat::Turtle | RdfFormat::NTriples => {
+        RdfFormat::Turtle | RdfFormat::CanonicalTurtle | RdfFormat::NTriples => {
             let tokens = turtle_scan::scan(text)?;
-            if format == RdfFormat::Turtle {
+            if format != RdfFormat::NTriples {
                 let parser = TurtleParser::new().lenient().with_base_iri(base_iri).map_err(|e| e.to_string())?;
                 for t in parser.for_slice(text.as_bytes()) {
                     let t = t.map_err(|e| e.to_string())?;

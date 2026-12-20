@@ -10,7 +10,7 @@ do. It is built on the [oxigraph](https://github.com/oxigraph/oxigraph) parsers 
 
 Version 1.1.1 has feature parity with alps.java.api 1.1.1: loading, IRI repair, the literal check, load issues,
 inference, the typed views, editing, saving, validation, snapshots, SiSi and the model check give exactly the results
-of the reference on the shared conformance suite (every file of its 42 models and 3 scenarios) and on 30 real models.
+of the reference on the shared conformance suite (every file of its 44 models and 3 scenarios) and on 30 real models.
 
 ```toml
 [dependencies]
@@ -185,6 +185,41 @@ SiSi runs on a thread of its own with a large stack (path trees are built recurs
 (`sisi::run_snapshot`, `sisi::model_check_snapshot`); element categories are then named by their IDs, as a snapshot
 does not hold the labels of the category classes.
 
+## Canonical Turtle for git, content hash and command line
+
+`RdfFormat::CanonicalTurtle` writes a model as Turtle in a fixed form: one statement per line, sorted, with fixed
+prefixes and names for blank nodes computed from their content. Every PASS library writes exactly the same text for
+the same model, whatever format and statement order it was loaded from. A change to a model is a change of single
+lines, so git shows readable diffs and merges rarely conflict for no reason. The form is ordinary Turtle: every tool
+reads it, and so does `PassDocument::load` (as `.ttl`).
+
+```rust,no_run
+use alps_api::{PassDocument, RdfFormat};
+
+fn main() -> alps_api::Result<()> {
+    let doc = PassDocument::load("order.owl")?;
+    doc.save_as("order.ttl", RdfFormat::CanonicalTurtle)?; // or save_with(path, &SaveOptions::new().format(...))
+    println!("{}", doc.content_hash()?); // SHA-256 of the canonical form: equal models, equal hashes, in every library
+    Ok(())
+}
+```
+
+The rules are specified in alps.conformance's [FORMAT.md](https://github.com/I2PM/alps.conformance/blob/main/FORMAT.md).
+Blank nodes must form trees (each is used at most once), as in all models seen so far, and language tags must be
+ones Turtle can write (`en-US`, not `en_US`, which RDF/XML can hold); otherwise the canonical form and the hash are
+refused (`Error::Unwritable`). The crate also has a command line, `alps`: install it with
+`cargo install --git https://github.com/I2PM/alps.rust.api`, or run it in this repository with
+`cargo run --release --bin alps -- ...`.
+
+```text
+alps convert order.owl order.ttl --format canonical
+alps convert order.ttl order.owl          # format from the extension
+alps convert order.owl - --format nt      # to the console; --links-as-stated writes exactly the statements
+alps hash order.owl order.ttl             # the same hash for both
+```
+
+The exit code is 0 on success, 1 if a file could not be read or written, 2 for wrong arguments.
+
 ## Design
 
 - A `PassDocument` is a cheap handle (an `Arc` around the document and a lock); clone it freely. Documents are `Send`
@@ -207,6 +242,7 @@ does not hold the labels of the category classes.
 ## Features
 
 - Load RDF/XML, JSON-LD, Turtle and N-Triples; RDF/XML and JSON-LD are told apart by content. Save in any of them.
+- Save in the canonical Turtle form shared by all PASS libraries, for git; the content hash; the `alps` command line.
 - Typed views for process models, layers, subjects, behaviors, states, transitions, conditions, message
   specifications and message exchanges, with kinds (enums) instead of a type per ontology class.
 - Reading through inference over the Standard PASS 1.1.0 and ALPS 0.9.0 ontologies (class and property
@@ -226,7 +262,8 @@ does not hold the labels of the category classes.
 - Written as the reference writes: IRIs and strings in N-Triples and Turtle escaped as Jena escapes them (`\u007C`,
   `\uFFFD`), and RDF/XML
   refused (`Error::Unwritable`) where Jena cannot write it either, such as a property `http://example.org/props/9`
-  that has no XML name; `doc.serialize` therefore returns a `Result`.
+  that has no XML name, or an IRI or literal with a character XML 1.0 does not allow (U+0000–U+001F other than tab,
+  line feed and carriage return, U+FFFE, U+FFFF); `doc.serialize` therefore returns a `Result`.
 - `standard_pass` and `alps`: the IRIs of all ontology terms, named as in the other libraries
   (`standard_pass::hasModelComponentID`).
 - What the library needs from the ontologies is generated into the code (`tools/generate.mjs`), so nothing is parsed
@@ -243,8 +280,9 @@ does not hold the labels of the category classes.
 
 `tests/conformance.rs` checks the library against the shared conformance suite,
 [alps.conformance](https://github.com/I2PM/alps.conformance) (found next to this repository or through
-`ALPS_CONFORMANCE`): for each of its 42 models every file of the suite (load issues, reading, snapshot, validation,
-and SiSi's subjects, end states, findings and both model checks), and the statements every editing scenario saves.
+`ALPS_CONFORMANCE`): for each of its 44 models every file of the suite (load issues, reading, snapshot, validation,
+and SiSi's subjects, end states, findings and both model checks, the canonical form and the content hash), and the
+statements and canonical form every editing scenario saves.
 Every file is compared byte for byte. `tests/real_models.rs` does the same for folders of real models (see the
 comment in the file); on 2026-12-16 all files of all 30 real models were the same as in Java.
 
@@ -254,7 +292,7 @@ Known differences from the reference:
   read as UTF-8; Java decodes them.
 - When several invalid literals have the same value and line but different datatypes, their order can differ (Jena's
   order is that of its hash tables).
-- Saved files hold the same statements, each written the same way in N-Triples, but the layout differs: the order of
+- Saved files (other than the canonical form, which is the same byte for byte) hold the same statements, each written the same way in N-Triples, but the layout differs: the order of
   statements (sorted here, Jena's hash order there), prefixes and pretty-printing in Turtle and RDF/XML, and JSON-LD
   in expanded form (the reference writes compacted JSON-LD with a context).
 - RDF/XML is refused for the IRIs Jena refuses that matter in practice (characters never allowed in an IRI,
@@ -267,7 +305,7 @@ The toolchain needs nothing but Rust (edition 2024, Rust 1.88 or later).
 
 ```sh
 cargo build
-cargo test                       # unit tests, the API, validation, snapshots, SiSi, the conformance suite
+cargo test                       # unit tests, the API, validation, snapshots, SiSi, the command line, the suite
 cargo test --release --lib       # also checks that editing 1,000 states takes well under a second
 ALPS_COMPARE="<models>=<expected>;..." cargo test --test real_models   # real models, see tests/real_models.rs
 cargo clippy --all-targets && cargo fmt --check

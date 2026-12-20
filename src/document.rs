@@ -7,7 +7,7 @@ use crate::element::{ElementView, PassElement, ProcessModel};
 use crate::error::{Error, Result};
 use crate::graph::PassGraph;
 use crate::internal::text::{js_trim_start, without_bom};
-use crate::internal::{iri_repair, literal_check, parsers, validator, writers};
+use crate::internal::{canonical, iri_repair, literal_check, parsers, sha256, validator, writers};
 use crate::issues::{IriHandling, Links, LoadIssue, LoadOptions, ParseOptions, RdfFormat, SaveOptions};
 use crate::state::{State, any};
 use crate::term::RdfTerm;
@@ -390,7 +390,9 @@ impl PassDocument {
 
     /// The document in a format. [`Links::BothDirections`] writes links in both directions, [`Links::AsStated`]
     /// exactly the document's statements. Fails with [`Error::Unwritable`] where the reference cannot write the
-    /// document either (RDF/XML with a property IRI that has no XML name, see there); the other formats never fail.
+    /// document either: RDF/XML with a property IRI that has no XML name or with a character XML 1.0 does not allow,
+    /// and [`RdfFormat::CanonicalTurtle`] for a document whose blank nodes do not form trees or with a language tag
+    /// Turtle cannot write (see there); the other formats never fail.
     pub fn serialize(&self, format: RdfFormat, links: Links) -> Result<String> {
         let graph = {
             let state = self.lock();
@@ -399,9 +401,32 @@ impl PassDocument {
                 Links::AsStated => state.raw().clone(),
             }
         };
-        writers::write(&graph, format, &self.shared.prefixes).map_err(|m| Error::Unwritable {
+        let written = if format == RdfFormat::CanonicalTurtle {
+            canonical::write(&graph, &self.process_model_iris())
+        } else {
+            writers::write(&graph, format, &self.shared.prefixes)
+        };
+        written.map_err(|m| Error::Unwritable {
             message: format!("Could not write the document as {}: {m}", format.constant_name()),
         })
+    }
+
+    /// The content hash: the lowercase hexadecimal SHA-256 of the document in [`RdfFormat::CanonicalTurtle`] with
+    /// links in both directions (the default of saving). Equal documents have equal hashes, in every PASS library,
+    /// whatever file format and statement order they were loaded from; any change of a statement changes it.
+    ///
+    /// Fails with [`Error::Unwritable`] if the document has no canonical form: blank nodes that do not form trees,
+    /// or a language tag Turtle cannot write (see [`RdfFormat::CanonicalTurtle`]).
+    pub fn content_hash(&self) -> Result<String> {
+        let graph = self.lock().with_inverse_links();
+        let text =
+            canonical::write(&graph, &self.process_model_iris()).map_err(|message| Error::Unwritable { message })?;
+        Ok(sha256::hex(&text))
+    }
+
+    /// The IRIs of the process models, which decide the default prefix of the canonical form.
+    fn process_model_iris(&self) -> Vec<String> {
+        self.process_models().iter().map(|m| m.iri().to_string()).collect()
     }
 
     /// Saves the document as UTF-8, in the format the file name suggests, with links in both directions. The text
@@ -411,6 +436,12 @@ impl PassDocument {
     /// [`ValidationOptions::reject_save_with_errors`], not saved if it has errors ([`Error::ValidationFailed`]).
     pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
         self.save_with(path, &SaveOptions::default())
+    }
+
+    /// Saves the document as UTF-8 in a format, for example [`RdfFormat::CanonicalTurtle`], whatever the file name
+    /// suggests, with links in both directions. See [`save`](Self::save) and [`save_with`](Self::save_with).
+    pub fn save_as(&self, path: impl AsRef<Path>, format: RdfFormat) -> Result<()> {
+        self.save_with(path, &SaveOptions::new().format(format))
     }
 
     /// Saves the document as UTF-8 with options (format, directions of links). See [`save`](Self::save); fails with

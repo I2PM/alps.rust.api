@@ -22,6 +22,7 @@ pub(crate) fn write(graph: &PassGraph, format: RdfFormat, prefixes: &[(String, S
         RdfFormat::Turtle => turtle(&triples, prefixes, &mut blanks),
         RdfFormat::JsonLd => json_ld(&triples, &mut blanks),
         RdfFormat::RdfXml => rdf_xml(&triples, prefixes, &mut blanks)?,
+        RdfFormat::CanonicalTurtle => unreachable!("canonical Turtle is written by internal::canonical"),
     })
 }
 
@@ -297,6 +298,20 @@ fn rdf_xml(triples: &[RdfTriple], prefixes: &[(String, String)], blanks: &mut Bl
     if let Some(p) = problems.iter().find(|p| p.starts_with("Not an RDF IRI")).or(problems.first()) {
         return Err(p.clone());
     }
+    // as the reference: a character XML 1.0 does not allow, in an IRI or a literal, cannot be written
+    let not_xml = |t: &RdfTerm| {
+        [t.value(), t.datatype()]
+            .into_iter()
+            .flat_map(str::chars)
+            .find(|&c| !is_xml_char(c))
+            .filter(|_| !t.is_blank_node())
+    };
+    if let Some(c) = triples
+        .iter()
+        .find_map(|q| not_xml(&q.subject).or_else(|| not_xml(&q.predicate)).or_else(|| not_xml(&q.object)))
+    {
+        return Err(format!("cannot encode (char) U+{:04X} in context XML", c as u32));
+    }
     let mut namespaces: HashMap<String, String> = HashMap::new();
     namespaces.insert(RDF_NS.to_string(), "rdf".to_string());
     let mut order = vec![RDF_NS.to_string()];
@@ -361,6 +376,12 @@ fn rdf_xml(triples: &[RdfTriple], prefixes: &[(String, String)], blanks: &mut Bl
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\r', "&#13;")
+}
+
+/// A character XML 1.0 allows: tab, line feed, carriage return and everything from U+0020 except U+FFFE and U+FFFF
+/// (surrogates cannot occur in a Rust string).
+fn is_xml_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r') || (c >= ' ' && c != '\u{FFFE}' && c != '\u{FFFF}')
 }
 
 #[cfg(test)]

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- New: `RdfFormat::CanonicalTurtle`, a Turtle form that every PASS library writes byte for byte the same (one
+  statement per line, sorted, fixed prefixes, blank node names from their content), for git diffs and merges; and
+  `doc.content_hash()`, the SHA-256 of that form (the library's own SHA-256, no new dependency). `doc.save_as(path,
+  format)` saves to a file in a named format. A document whose blank nodes are not trees, or with a language tag
+  Turtle cannot write (such as `en_US` from RDF/XML), has no canonical form: `Error::Unwritable`. `RdfFormat` gains a variant, so a `match` over it needs the new arm.
+- Saving in RDF/XML is refused (`Error::Unwritable`, nothing written), as by the reference, if an IRI or a literal
+  contains a character XML 1.0 does not allow (U+0000–U+0008, U+000B, U+000C, U+000E–U+001F, U+FFFE, U+FFFF).
+- New: the `alps` command line (binary target of the crate): `convert` between all formats including the canonical
+  one, and `hash`.
 - New: [Getting started](docs/GETTING_STARTED.md), a tutorial whose program and output a test keeps up to date.
 - New: `doc.element_by_id_of::<Subject>(id)` finds an element of a given kind by its ID, without
   `and_then(|e| e.cast::<...>())`.

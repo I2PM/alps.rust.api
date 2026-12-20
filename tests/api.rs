@@ -219,7 +219,12 @@ fn suite_models_read_the_same_after_saving() -> Result<()> {
                 // where the reference cannot save, or cannot read what it saved, neither can this library
                 let text = match doc.serialize(format, links) {
                     Ok(text) => text,
-                    Err(e) if model.ends_with("literal-property-names.ttl") && format == RdfFormat::RdfXml => {
+                    // property IRIs without an XML name; a literal with a character XML 1.0 does not allow
+                    Err(e)
+                        if (model.ends_with("literal-property-names.ttl")
+                            || model.ends_with("canonical-edge-cases.ttl"))
+                            && format == RdfFormat::RdfXml =>
+                    {
                         assert!(matches!(e, Error::Unwritable { .. }), "{model}: {e}");
                         continue;
                     }
@@ -522,5 +527,27 @@ fn refuses_rdf_xml_for_properties_without_an_xml_name() -> Result<()> {
         let again = PassDocument::parse(&text, &ParseOptions::new().format(format))?;
         assert_eq!(again.len(), doc.len(), "{format:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn refuses_rdf_xml_for_characters_xml_does_not_allow() -> Result<()> {
+    let ttl = r#"<http://ex.org/s> <http://ex.org/p> "control \u0001 char", "tab\tline\nreturn\r" ."#;
+    let doc = PassDocument::parse(ttl, &ParseOptions::new().format(RdfFormat::Turtle))?;
+    let e = doc.serialize(RdfFormat::RdfXml, Links::AsStated).expect_err("refused");
+    assert!(matches!(e, Error::Unwritable { .. }), "{e}");
+    assert_eq!(e.to_string(), "Could not write the document as RDF_XML: cannot encode (char) U+0001 in context XML");
+    let path = std::env::temp_dir().join(format!("alps-not-xml-{}.owl", std::process::id()));
+    assert!(doc.save(&path).is_err());
+    assert!(!path.exists(), "nothing written");
+    for format in [RdfFormat::Turtle, RdfFormat::NTriples, RdfFormat::JsonLd, RdfFormat::CanonicalTurtle] {
+        doc.serialize(format, Links::AsStated)?;
+    }
+    // tab, line feed and carriage return alone are fine
+    let ok = PassDocument::parse(
+        r#"<http://ex.org/s> <http://ex.org/p> "tab\tline\nreturn\r" ."#,
+        &ParseOptions::new().format(RdfFormat::Turtle),
+    )?;
+    ok.serialize(RdfFormat::RdfXml, Links::AsStated)?;
     Ok(())
 }

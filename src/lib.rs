@@ -36,6 +36,10 @@
 //! [`PassDocument::validate`] checks a document against the rules of PASS and ALPS; [`ProcessModel::snapshot`]
 //! copies a model into plain immutable data; [`sisi`] simulates a model and runs the model check of the Visio add-in.
 //! Logging goes through the [`log`](https://docs.rs/log) facade: loading with issues gives a warning.
+//!
+//! [`RdfFormat::CanonicalTurtle`] writes the Turtle form that every PASS library writes byte for byte the same, for
+//! git; [`PassDocument::content_hash`] is its SHA-256. The crate's `alps` program converts between the formats and
+//! prints content hashes.
 
 #![warn(missing_docs)]
 
@@ -115,11 +119,13 @@ mod generated {
 }
 
 mod internal {
+    pub(crate) mod canonical;
     pub(crate) mod inference;
     pub(crate) mod iri_repair;
     pub(crate) mod json;
     pub(crate) mod literal_check;
     pub(crate) mod parsers;
+    pub(crate) mod sha256;
     pub(crate) mod text;
     pub(crate) mod turtle_scan;
     pub(crate) mod validator;

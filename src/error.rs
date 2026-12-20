@@ -22,9 +22,13 @@ pub enum Error {
     },
     /// The document cannot be written in the format, where the reference cannot write it either: in RDF/XML, a
     /// property whose IRI cannot be split into a namespace and an XML name (such as `http://example.org/props/9`,
-    /// or `urn:x-props:limit-5`, whose namespace `urn:x-props:` is no IRI Jena accepts). Nothing was written.
+    /// or `urn:x-props:limit-5`, whose namespace `urn:x-props:` is no IRI Jena accepts), or with a character XML 1.0
+    /// does not allow in an IRI or a literal. Also: the document's blank nodes do not form trees, or it has a language
+    /// tag Turtle cannot write, so it has no [canonical form](crate::RdfFormat::CanonicalTurtle) and no
+    /// [content hash](crate::PassDocument::content_hash). Nothing was written.
     Unwritable {
-        /// What is wrong, as in the other PASS libraries (`Could not write the document as RDF_XML: ...`).
+        /// What is wrong, as in the other PASS libraries (`Could not write the document as RDF_XML: ...`; for the
+        /// content hash `Cannot write canonical Turtle: ...`).
         message: String,
     },
     /// Reading or writing a file failed.

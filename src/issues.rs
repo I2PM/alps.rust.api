@@ -16,6 +16,16 @@ pub enum RdfFormat {
     NTriples,
     /// JSON-LD (.jsonld, .json); Protégé can also write it into .owl files.
     JsonLd,
+    /// Turtle in the canonical form shared by all PASS libraries: one statement per line, sorted, with fixed prefixes
+    /// and blank node names computed from their content, so that every library writes the same text for the same
+    /// model and git can diff and merge it line by line. Reading it is reading Turtle. No file extension selects it;
+    /// name it when saving ([`SaveOptions::format`], [`PassDocument::save_as`](crate::PassDocument::save_as)).
+    ///
+    /// The blank nodes must form trees (each is the object of at most one statement, and none can reach itself), as
+    /// the blank nodes of OWL restrictions, data ranges and lists do, and language tags must be ones Turtle can write
+    /// (`[a-zA-Z]+(-[a-zA-Z0-9]+)*`; not `en_US`, which RDF/XML can hold); other documents cannot be written in this
+    /// form ([`Error::Unwritable`](crate::Error::Unwritable)).
+    CanonicalTurtle,
 }
 
 impl RdfFormat {
@@ -35,13 +45,14 @@ impl RdfFormat {
         }
     }
 
-    /// The name the other PASS libraries use (`RDF_XML`, `TURTLE`, `N_TRIPLES`, `JSON_LD`).
+    /// The name the other PASS libraries use (`RDF_XML`, `TURTLE`, `N_TRIPLES`, `JSON_LD`, `CANONICAL_TURTLE`).
     pub fn constant_name(self) -> &'static str {
         match self {
             RdfFormat::RdfXml => "RDF_XML",
             RdfFormat::Turtle => "TURTLE",
             RdfFormat::NTriples => "N_TRIPLES",
             RdfFormat::JsonLd => "JSON_LD",
+            RdfFormat::CanonicalTurtle => "CANONICAL_TURTLE",
         }
     }
 }

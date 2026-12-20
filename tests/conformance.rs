@@ -1,5 +1,5 @@
 //! The conformance suite (alps.conformance): every model reads as the reference says, and every editing scenario
-//! writes exactly the expected statements. The suite is found through ALPS_CONFORMANCE, else next to this repository.
+//! writes exactly the expected statements and canonical form. The suite is found through ALPS_CONFORMANCE, else next to this repository.
 
 mod common;
 
@@ -56,6 +56,17 @@ fn every_scenario_saves_the_expected_statements() {
             for s in missing {
                 problems.push(format!("{scenario}.{suffix}: missing: {s}"));
             }
+        }
+        // the canonical form, byte for byte
+        let path = suite.join("expected").join("scenarios").join(format!("{scenario}.canonical.ttl"));
+        let expected = std::fs::read_to_string(path).expect("expected canonical form");
+        match doc.serialize(RdfFormat::CanonicalTurtle, Links::BothDirections) {
+            Ok(actual) => {
+                if let Some(diff) = common::first_difference(&expected, &actual) {
+                    problems.push(format!("{scenario}.canonical.ttl {diff}"));
+                }
+            }
+            Err(e) => problems.push(format!("{scenario}.canonical.ttl: {e}")),
         }
     }
     eprintln!("conformance: {count} scenarios, {} problem(s)", problems.len());

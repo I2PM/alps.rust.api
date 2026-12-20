@@ -47,6 +47,18 @@ pub fn document_files(doc: &PassDocument) -> Vec<(String, String)> {
         ("snapshot.txt".to_string(), text(models.iter().flat_map(snapshot))),
         ("validation.txt".to_string(), text(validation)),
     ];
+    // the canonical form and its content hash; a document whose blank nodes are not trees is refused
+    match doc.content_hash() {
+        Ok(hash) => {
+            files.push((
+                "canonical.ttl".to_string(),
+                doc.serialize(RdfFormat::CanonicalTurtle, Links::default()).unwrap(),
+            ));
+            files.push(("content-hash.txt".to_string(), format!("{hash}\n")));
+        }
+        Err(Error::Unwritable { .. }) => files.push(("content-hash.txt".to_string(), "refused\n".to_string())),
+        Err(e) => panic!("content hash: {e}"),
+    }
     // the files of SiSi and the model check per model, in the library's order (sisi/ for one model, else sisi-<id>/)
     for m in &models {
         let folder = if models.len() == 1 {
