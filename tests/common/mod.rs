@@ -324,6 +324,38 @@ pub fn files_below(root: &Path) -> Vec<String> {
     out
 }
 
+// ---------------------------------------------------------------- merges
+
+/// The suite's files for a merge case: `merged.ttl` and `conflicts.txt`, or `conflicts.txt` with `refused`.
+pub fn merge_files(case: &Path) -> Vec<(String, String)> {
+    let input = |name: &str| {
+        let file = std::fs::read_dir(case)
+            .expect("merge case")
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .find(|p| p.file_name().unwrap().to_string_lossy().starts_with(&format!("{name}.")))
+            .unwrap_or_else(|| panic!("no {name}.* in {}", case.display()));
+        if std::fs::metadata(&file).expect("file").len() == 0 {
+            // an empty file is an empty document without any statement: empty N-Triples, with the file's URI as base
+            let base = format!("file:///{}", file.to_string_lossy().replace('\\', "/").trim_start_matches('/'));
+            PassDocument::parse("", &ParseOptions::new().format(RdfFormat::NTriples).base_iri(base)).expect("empty")
+        } else {
+            PassDocument::load(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()))
+        }
+    };
+    match merge::three_way(&input("base"), &input("ours"), &input("theirs")) {
+        Ok(result) => vec![
+            (
+                "merged.ttl".to_string(),
+                result.merged().serialize(RdfFormat::CanonicalTurtle, Links::default()).expect("canonical Turtle"),
+            ),
+            ("conflicts.txt".to_string(), text(result.conflicts().iter().map(|c| c.text().to_string()))),
+        ],
+        Err(Error::Unwritable { .. }) => vec![("conflicts.txt".to_string(), "refused\n".to_string())],
+        Err(e) => panic!("{}: {e}", case.display()),
+    }
+}
+
 // ---------------------------------------------------------------- editing scenarios
 
 const PREFIXES: [(&str, &str); 6] = [

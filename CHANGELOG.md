@@ -11,6 +11,9 @@
   contains a character XML 1.0 does not allow (U+0000–U+0008, U+000B, U+000C, U+000E–U+001F, U+FFFE, U+FFFF).
 - New: the `alps` command line (binary target of the crate): `convert` between all formats including the canonical
   one, and `hash`.
+- New: `merge::three_way(&base, &ours, &theirs)`, a three-way merge of PASS models with conflicts
+  (`ConflictKind::Value`, `Deleted`, `Invalid`), and the command `alps merge`, usable as git's merge driver (see the
+  README).
 - New: [Getting started](docs/GETTING_STARTED.md), a tutorial whose program and output a test keeps up to date.
 - New: `doc.element_by_id_of::<Subject>(id)` finds an element of a given kind by its ID, without
   `and_then(|e| e.cast::<...>())`.

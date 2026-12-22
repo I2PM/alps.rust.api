@@ -65,6 +65,52 @@ fn converts_and_hashes() -> Result<()> {
 }
 
 #[test]
+fn merges_as_a_git_merge_driver() -> Result<()> {
+    let dir = temp_dir("merge");
+    let base = PassDocument::create("http://example.org/m");
+    let subject = base
+        .create_process_model("M")?
+        .create_layer("L", LayerKind::Standard)?
+        .create_subject("S", SubjectKind::FullySpecified)?;
+    subject.set_label(Some("Customer"), "en");
+    // git's temporary files have no extension: --path tells the format
+    let (b, o, t) = (dir.join("b"), dir.join("o"), dir.join("t"));
+    base.save_as(&b, RdfFormat::CanonicalTurtle)?;
+    subject.set_label(Some("Client"), "en");
+    base.save_as(&o, RdfFormat::CanonicalTurtle)?;
+    subject.set_label(Some("Customer"), "en");
+    subject.set_label(Some("Kunde"), "de");
+    base.save_as(&t, RdfFormat::CanonicalTurtle)?;
+
+    let clean = run(&["merge", s(&b), s(&o), s(&t), "--path", "model.ttl"]);
+    assert_eq!(clean.code, 0, "{}", clean.err);
+    let written = std::fs::read_to_string(&o)?;
+    let merged =
+        PassDocument::parse(&written, &ParseOptions::new().format(RdfFormat::Turtle).base_iri("http://example.org/m"))?;
+    let labels: Vec<(String, String)> = merged.element_by_id_of::<Subject>("S").expect("S").labels();
+    assert_eq!(labels, [("de".to_string(), "Kunde".to_string()), ("en".to_string(), "Client".to_string())]);
+    assert!(written.starts_with("@prefix : "), "canonical Turtle for .ttl");
+
+    // a conflict: exit code 1, the file still written, the conflict on stderr and as a comment
+    subject.set_label(Some("Buyer"), "en");
+    base.save_as(&t, RdfFormat::CanonicalTurtle)?;
+    let out = dir.join("merged.ttl");
+    let conflict = run(&["merge", s(&b), s(&o), s(&t), "--path", "model.ttl", "--output", s(&out)]);
+    assert_eq!(conflict.code, 1);
+    assert!(conflict.err.starts_with("Conflict: VALUE <http://example.org/m#S>"), "{}", conflict.err);
+    assert!(std::fs::read_to_string(&out)?.starts_with("# merge conflict: VALUE "));
+
+    // an empty base (added on both sides)
+    std::fs::write(&b, b"")?;
+    let both_added = run(&["merge", s(&b), s(&o), s(&t), "--path", "model.ttl", "--output", s(&out)]);
+    assert_eq!(both_added.code, 1, "Client and Buyer, both added: a conflict");
+    assert_eq!(run(&["merge", s(&b), s(&o)]).code, 2);
+    assert_eq!(run(&["merge", s(&b), s(&o), s(&t), "--path"]).code, 2);
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
 fn reports_wrong_calls_and_missing_files() {
     assert_eq!(run(&[]).code, 2);
     assert_eq!(run(&["convert", "only-one"]).code, 2);

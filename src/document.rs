@@ -424,6 +424,13 @@ impl PassDocument {
         Ok(sha256::hex(&text))
     }
 
+    /// The statements of the canonical form (the default save statements) as canonical terms; for the merge. Fails
+    /// as [`content_hash`](Self::content_hash).
+    pub(crate) fn canonical_terms(&self) -> Result<Vec<canonical::Terms>> {
+        let graph = self.lock().with_inverse_links();
+        canonical::terms(&graph).map_err(|message| Error::Unwritable { message })
+    }
+
     /// The IRIs of the process models, which decide the default prefix of the canonical form.
     fn process_model_iris(&self) -> Vec<String> {
         self.process_models().iter().map(|m| m.iri().to_string()).collect()

@@ -4,14 +4,19 @@
 //! convert IN OUT [--format F] [--links-as-stated]   converts a model; F: rdfxml, turtle, canonical, ntriples, jsonld
 //!                                                    (default: from OUT's extension); OUT "-" writes to the console
 //! hash FILE...                                      prints each file's content hash and name
+//! merge BASE OURS THEIRS [--output OUT] [--path P] [--format F]
+//!                                                    three-way merge; writes OURS (or OUT), conflicts on stderr
 //! ```
 //!
-//! The exit code is 0 on success, 1 if a file could not be read or written, and 2 for wrong arguments.
+//! The exit code is 0 on success, 1 if a file could not be read or written (or a merge has conflicts), and 2 for
+//! wrong arguments. Lines end with a line feed on every system, as in the other PASS libraries' command lines.
 
 use std::io::Write;
 use std::process::ExitCode;
 
-use alps_api::{Links, PassDocument, RdfFormat, SaveOptions};
+use std::path::Path;
+
+use alps_api::{Links, ParseOptions, PassDocument, RdfFormat, SaveOptions, merge};
 
 const USAGE: &str = "\
 Usage:
@@ -22,6 +27,13 @@ Usage:
       libraries.
   hash FILE...
       Prints each file's content hash (SHA-256 of its canonical form) and its name.
+  merge BASE OURS THEIRS [--output OUT] [--path P] [--format F]
+      Merges OURS and THEIRS, two edits of BASE, and writes the result to OURS (or OUT). P is the
+      file's real name, to tell the formats of files without extension (git's merge driver:
+      merge %O %A %B --path %P). The result is written as F, else in the format of P's, OUT's or
+      OURS's extension, where .ttl means canonical Turtle. An empty file is a model without statements.
+      Conflicts are listed on stderr and, in Turtle, as comments at the top of the file.
+      Exit code 0: merged without conflicts; 1: conflicts (the result is still written) or an error.
 ";
 
 fn main() -> ExitCode {
@@ -61,13 +73,14 @@ fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
             let _ = out.write_all(USAGE.as_bytes());
             return 0;
         }
-        "convert" => convert(&args[1..], out),
-        "hash" => hash(&args[1..], out),
+        "convert" => convert(&args[1..], out).map(|()| 0),
+        "hash" => hash(&args[1..], out).map(|()| 0),
+        "merge" => merge(&args[1..], err),
         other => Err(Failure::Usage(format!("unknown command: {other}"))),
     };
     let _ = out.flush();
     match result {
-        Ok(()) => 0,
+        Ok(code) => code,
         Err(Failure::Error(message)) => {
             let _ = writeln!(err, "Error: {message}");
             1
@@ -123,6 +136,103 @@ fn hash(files: &[String], out: &mut dyn Write) -> Result<(), Failure> {
         writeln!(out, "{}  {file}", PassDocument::load(file)?.content_hash()?)?;
     }
     Ok(())
+}
+
+fn merge(args: &[String], err: &mut dyn Write) -> Result<u8, Failure> {
+    let mut files: Vec<&str> = Vec::new();
+    let (mut output, mut path, mut format): (Option<&str>, Option<&str>, Option<RdfFormat>) = (None, None, None);
+    let mut i = 0;
+    while i < args.len() {
+        let option = args[i].as_str();
+        match option {
+            "--output" | "--path" | "--format" => {
+                i += 1;
+                let Some(value) = args.get(i) else { return Err(Failure::Usage(format!("{option} needs a value"))) };
+                match option {
+                    "--output" => output = Some(value),
+                    "--path" => path = Some(value),
+                    _ => {
+                        format = Some(
+                            format_named(value).ok_or_else(|| Failure::Usage(format!("unknown format: {value}")))?,
+                        )
+                    }
+                }
+            }
+            a if a.starts_with("--") => return Err(Failure::Usage(format!("unknown option: {a}"))),
+            a => files.push(a),
+        }
+        i += 1;
+    }
+    let [base, ours, theirs] = files[..] else {
+        return Err(Failure::Usage("merge needs BASE, OURS and THEIRS".into()));
+    };
+    let result =
+        merge::three_way(&load_for_merge(base, path)?, &load_for_merge(ours, path)?, &load_for_merge(theirs, path)?)?;
+
+    let target = output.unwrap_or(ours);
+    let format = match format {
+        Some(f) => f,
+        None => [path, output, Some(ours)]
+            .into_iter()
+            .flatten()
+            .find_map(RdfFormat::from_file_name)
+            .map(|f| if f == RdfFormat::Turtle { RdfFormat::CanonicalTurtle } else { f })
+            .ok_or_else(|| Failure::Usage("cannot tell the output format; use --format or --path".into()))?,
+    };
+    let mut text = String::new();
+    if matches!(format, RdfFormat::CanonicalTurtle | RdfFormat::Turtle) {
+        for c in result.conflicts() {
+            text.push_str(&format!("# merge conflict: {c}\n"));
+        }
+    }
+    text.push_str(&result.merged().serialize(format, Links::BothDirections)?);
+    std::fs::write(target, text)?;
+    for c in result.conflicts() {
+        let _ = writeln!(err, "Conflict: {c}");
+    }
+    Ok(if result.is_clean() { 0 } else { 1 })
+}
+
+/// Loads a merge input; an empty file is an empty document (no statement at all), a file without a known extension takes P's format.
+fn load_for_merge(file: &str, path: Option<&str>) -> Result<PassDocument, Failure> {
+    if std::fs::metadata(file)?.len() == 0 {
+        // an empty document without any statement: empty N-Triples, with the file's URI as base
+        let options = ParseOptions::new().format(RdfFormat::NTriples).base_iri(file_uri(Path::new(file)));
+        return Ok(PassDocument::parse("", &options)?);
+    }
+    let Some(path) = path.filter(|_| RdfFormat::from_file_name(file).is_none()) else {
+        return Ok(PassDocument::load(file)?);
+    };
+    let format = RdfFormat::from_file_name(path)
+        .ok_or_else(|| Failure::Error(format!("Cannot tell the RDF format from the name {path}")))?;
+    let options = ParseOptions::new().format(format).name(path).base_iri(file_uri(Path::new(path)));
+    Ok(PassDocument::parse_bytes(&std::fs::read(file)?, &options)?)
+}
+
+/// The file URL of a path made absolute, as Java's `Path.toAbsolutePath().toUri()` writes it (the reference resolves
+/// relative IRIs against it): `file:///C:/a%20b/x.ttl`.
+fn file_uri(path: &Path) -> String {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = absolute.to_string_lossy().replace('\\', "/");
+    let text = text.strip_prefix("//?/").unwrap_or(&text);
+    let mut out = String::from("file://");
+    if !text.starts_with('/') {
+        out.push('/');
+    }
+    for c in text.chars() {
+        let keep = c.is_ascii_alphanumeric()
+            || "_-!.~'()*,;:$&+=/@".contains(c)
+            || (!c.is_ascii() && !c.is_whitespace() && !c.is_control());
+        if keep {
+            out.push(c);
+        } else {
+            let mut buf = [0u8; 4];
+            for b in c.encode_utf8(&mut buf).bytes() {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+    }
+    out
 }
 
 fn format_named(name: &str) -> Option<RdfFormat> {

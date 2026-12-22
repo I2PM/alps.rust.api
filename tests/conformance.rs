@@ -73,3 +73,27 @@ fn every_scenario_saves_the_expected_statements() {
     assert!(count > 0, "no scenarios found");
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
+
+#[test]
+fn every_merge_gives_the_expected_result() {
+    let Some(suite) = common::suite() else {
+        eprintln!("alps.conformance not found (set ALPS_CONFORMANCE): skipped");
+        return;
+    };
+    let mut problems = Vec::new();
+    let mut count = 0;
+    let Ok(entries) = std::fs::read_dir(suite.join("merges")) else {
+        panic!("no merges folder in the suite");
+    };
+    let mut cases: Vec<_> = entries.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    cases.sort();
+    for case in cases {
+        let name = case.file_name().unwrap().to_string_lossy().to_string();
+        let produced = common::merge_files(&case);
+        problems.extend(common::compare(&name, &suite.join("expected").join("merges").join(&name), &produced));
+        count += 1;
+    }
+    eprintln!("conformance: {count} merges, {} problem(s)", problems.len());
+    assert!(count > 0, "no merges found");
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}

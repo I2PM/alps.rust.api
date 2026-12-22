@@ -24,13 +24,11 @@ const SEVERAL: &str = "Cannot write canonical Turtle: a blank node is the object
 const CYCLE: &str = "Cannot write canonical Turtle: blank nodes that can reach themselves";
 
 /// The canonical Turtle text of `graph`. `process_model_iris` decide the default prefix `:`. Fails (with the reason)
-/// if the blank nodes do not form trees: one is the object of several statements, or can reach itself.
+/// if the blank nodes do not form trees (one is the object of several statements, or can reach itself), or a language
+/// tag cannot be written in Turtle.
 pub(crate) fn write(graph: &PassGraph, process_model_iris: &[String]) -> Result<String, String> {
     let triples = graph.triples();
-    let names = blank_node_names(&triples)?;
-    if let Some(tag) = triples.iter().map(|t| t.object.language()).find(|l| !l.is_empty() && !is_turtle_language(l)) {
-        return Err(format!("Cannot write canonical Turtle: the language tag \"{tag}\" cannot be written in Turtle"));
-    }
+    let names = names_checked(&triples)?;
 
     // prefix name -> namespace, in the order written
     let mut prefixes: Vec<(&str, &str)> = Vec::with_capacity(7);
@@ -78,6 +76,50 @@ pub(crate) fn write(graph: &PassGraph, process_model_iris: &[String]) -> Result<
         previous = Some(&l.subject);
     }
     Ok(out)
+}
+
+/// A statement as its three canonical terms (full IRIs, canonical blank node names), as in the sort key.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Terms {
+    pub subject: String,
+    pub predicate: String,
+    pub object: String,
+}
+
+impl Terms {
+    /// The sort key: the N-Triples line.
+    pub(crate) fn line(&self) -> String {
+        format!("{} {} {} .", self.subject, self.predicate, self.object)
+    }
+}
+
+/// The statements of `graph` as canonical terms, with the same refusals as [`write`].
+pub(crate) fn terms(graph: &PassGraph) -> Result<Vec<Terms>, String> {
+    let triples = graph.triples();
+    let names = names_checked(&triples)?;
+    Ok(triples
+        .iter()
+        .map(|t| Terms {
+            subject: term(&t.subject, &names),
+            predicate: iri(t.predicate.value()),
+            object: term(&t.object, &names),
+        })
+        .collect())
+}
+
+/// The full term of an IRI, as in the sort key.
+pub(crate) fn iri_term(value: &str) -> String {
+    iri(value)
+}
+
+/// The blank node names, after the checks of the canonical form: blank nodes that form trees, language tags that
+/// Turtle can write.
+fn names_checked(triples: &[RdfTriple]) -> Result<HashMap<RdfTerm, String>, String> {
+    let names = blank_node_names(triples)?;
+    if let Some(tag) = triples.iter().map(|t| t.object.language()).find(|l| !l.is_empty() && !is_turtle_language(l)) {
+        return Err(format!("Cannot write canonical Turtle: the language tag \"{tag}\" cannot be written in Turtle"));
+    }
+    Ok(names)
 }
 
 // ---------------------------------------------------------------- blank nodes

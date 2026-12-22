@@ -216,9 +216,55 @@ alps convert order.owl order.ttl --format canonical
 alps convert order.ttl order.owl          # format from the extension
 alps convert order.owl - --format nt      # to the console; --links-as-stated writes exactly the statements
 alps hash order.owl order.ttl             # the same hash for both
+alps merge base.ttl ours.ttl theirs.ttl   # three-way merge into ours.ttl (see below)
 ```
 
-The exit code is 0 on success, 1 if a file could not be read or written, 2 for wrong arguments.
+The exit code is 0 on success, 1 if a file could not be read or written (or a merge has conflicts), 2 for wrong
+arguments.
+
+## Merging models, and git
+
+`merge::three_way(&base, &ours, &theirs)` combines two edits of one model: what either side added or removed is added
+or removed, compared statement by statement (the direction of a link, the file format and the statement order do not
+matter). Where the edits collide, it reports conflicts:
+
+- `VALUE`: both sides changed a value that can only have one, differently (a label in one language, a transition's
+  target, a behavior's initial state, a duration, ...);
+- `DELETED`: one side deleted an element the other side changed;
+- `INVALID`: the merged model has a validation error neither side had.
+
+```rust,no_run
+use alps_api::{merge, PassDocument, RdfFormat};
+
+fn main() -> alps_api::Result<()> {
+    let base = PassDocument::load("base.ttl")?;
+    let (ours, theirs) = (PassDocument::load("ours.ttl")?, PassDocument::load("theirs.ttl")?);
+    let result = merge::three_way(&base, &ours, &theirs)?;
+    for conflict in result.conflicts() {
+        println!("{conflict}"); // VALUE <...#Customer> <...#hasModelComponentLabel> @en | base: ... | ours: ... | theirs: ...
+    }
+    result.merged().save_as("model.ttl", RdfFormat::CanonicalTurtle)?;
+    Ok(())
+}
+```
+
+The `alps merge` command makes this git's merge driver for PASS models. Keep the models in canonical Turtle (`.ttl`)
+and tell git about the driver:
+
+```text
+# .gitattributes in the repository
+*.ttl text eol=lf merge=pass
+
+# once per clone (or in ~/.gitconfig)
+git config merge.pass.name "PASS model merge"
+git config merge.pass.driver "alps merge %O %A %B --path %P"
+```
+
+`git merge` and `git pull` then merge models statement by statement. With conflicts, git marks the file as
+conflicted; the file holds the merged model with both values and lists the conflicts in comments at the top. Fix it in
+any tool, save, and `git add` it. Merge buttons on GitHub or GitLab do not run merge drivers: merge such branches
+locally. The rules are specified in alps.conformance's
+[FORMAT.md](https://github.com/I2PM/alps.conformance/blob/main/FORMAT.md), the same in every PASS library.
 
 ## Design
 
@@ -243,6 +289,7 @@ The exit code is 0 on success, 1 if a file could not be read or written, 2 for w
 
 - Load RDF/XML, JSON-LD, Turtle and N-Triples; RDF/XML and JSON-LD are told apart by content. Save in any of them.
 - Save in the canonical Turtle form shared by all PASS libraries, for git; the content hash; the `alps` command line.
+- Three-way merge of models with conflicts, also as git's merge driver (`alps merge`).
 - Typed views for process models, layers, subjects, behaviors, states, transitions, conditions, message
   specifications and message exchanges, with kinds (enums) instead of a type per ontology class.
 - Reading through inference over the Standard PASS 1.1.0 and ALPS 0.9.0 ontologies (class and property
@@ -281,8 +328,8 @@ The exit code is 0 on success, 1 if a file could not be read or written, 2 for w
 `tests/conformance.rs` checks the library against the shared conformance suite,
 [alps.conformance](https://github.com/I2PM/alps.conformance) (found next to this repository or through
 `ALPS_CONFORMANCE`): for each of its 44 models every file of the suite (load issues, reading, snapshot, validation,
-and SiSi's subjects, end states, findings and both model checks, the canonical form and the content hash), and the
-statements and canonical form every editing scenario saves.
+and SiSi's subjects, end states, findings and both model checks, the canonical form and the content hash), the
+statements and canonical form every editing scenario saves, and the result and conflicts of every merge case.
 Every file is compared byte for byte. `tests/real_models.rs` does the same for folders of real models (see the
 comment in the file); on 2026-12-16 all files of all 30 real models were the same as in Java.
 

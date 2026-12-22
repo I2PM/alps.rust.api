@@ -39,7 +39,8 @@
 //!
 //! [`RdfFormat::CanonicalTurtle`] writes the Turtle form that every PASS library writes byte for byte the same, for
 //! git; [`PassDocument::content_hash`] is its SHA-256. The crate's `alps` program converts between the formats and
-//! prints content hashes.
+//! prints content hashes. [`merge::three_way`] merges two edits of a model, with conflicts, and serves as git's merge
+//! driver through `alps merge`.
 
 #![warn(missing_docs)]
 
@@ -96,6 +97,7 @@ mod error;
 mod graph;
 mod issues;
 mod kinds;
+pub mod merge;
 pub mod sisi;
 mod snapshot;
 mod state;
