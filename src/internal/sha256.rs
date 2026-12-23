@@ -39,9 +39,14 @@ pub(crate) fn digest(data: &[u8]) -> [u8; 32] {
 
 /// The lowercase hexadecimal SHA-256 of the UTF-8 bytes of `text`.
 pub(crate) fn hex(text: &str) -> String {
+    hex_of_bytes(text.as_bytes())
+}
+
+/// The lowercase hexadecimal SHA-256 of `data`.
+pub(crate) fn hex_of_bytes(data: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(64);
-    for b in digest(text.as_bytes()) {
+    for b in digest(data) {
         out.push(DIGITS[(b >> 4) as usize] as char);
         out.push(DIGITS[(b & 0xF) as usize] as char);
     }

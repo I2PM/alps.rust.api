@@ -90,7 +90,7 @@ fn stable_across_formats_and_reloads() -> Result<()> {
         assert_eq!(canonical(&again), text, "{name}");
         assert_eq!(again.content_hash()?, hash, "{name}");
     }
-    doc.save_as(dir.join("c.ttl"), RdfFormat::CanonicalTurtle)?;
+    doc.save_in(dir.join("c.ttl"), RdfFormat::CanonicalTurtle)?;
     assert_eq!(std::fs::read_to_string(dir.join("c.ttl"))?, text);
     assert_eq!(canonical(&PassDocument::load(dir.join("c.ttl"))?), text, "loading the canonical form changes nothing");
     // read as what it is: Turtle
@@ -153,7 +153,7 @@ fn shared_blank_nodes_are_refused() -> Result<()> {
     assert!(matches!(e, Error::Unwritable { .. }), "{e}");
     assert!(e.to_string().contains("several statements"), "{e}");
     let dir = temp_dir("refused");
-    assert!(doc.save_as(dir.join("refused.ttl"), RdfFormat::CanonicalTurtle).is_err());
+    assert!(doc.save_in(dir.join("refused.ttl"), RdfFormat::CanonicalTurtle).is_err());
     assert!(!dir.join("refused.ttl").exists(), "nothing written");
     // Other formats still work
     doc.save(dir.join("ok.ttl"))?;

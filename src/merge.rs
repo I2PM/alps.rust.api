@@ -19,7 +19,7 @@
 //! for conflict in result.conflicts() {
 //!     println!("{conflict}");
 //! }
-//! result.merged().save_as("model.ttl", RdfFormat::CanonicalTurtle)?;
+//! result.merged().save_in("model.ttl", RdfFormat::CanonicalTurtle)?;
 //! # Ok(())
 //! # }
 //! ```

@@ -47,6 +47,14 @@ pub enum Error {
         /// The report of the validation before saving.
         report: ValidationReport,
     },
+    /// The stored model was changed (or deleted) by someone else since the document was opened or last saved, so
+    /// [`PassDocument::save_back`](crate::PassDocument::save_back) wrote nothing.
+    /// [`PassDocument::merge_with_stored`](crate::PassDocument::merge_with_stored) combines both versions;
+    /// [`PassDocument::save_as`](crate::PassDocument::save_as) overwrites the stored one or saves elsewhere.
+    ConcurrentChange {
+        /// The name of the location.
+        location: String,
+    },
 }
 
 impl Error {
@@ -76,6 +84,9 @@ impl fmt::Display for Error {
             Error::ReadOnly => f.write_str("This graph is read only"),
             Error::ValidationFailed { report } => {
                 write!(f, "Not saved: validation found {} error(s)\n{report}", report.errors().len())
+            }
+            Error::ConcurrentChange { location } => {
+                write!(f, "Not saved: {location} was changed by someone else since it was opened or last saved")
             }
         }
     }

@@ -198,7 +198,7 @@ use alps_api::{PassDocument, RdfFormat};
 
 fn main() -> alps_api::Result<()> {
     let doc = PassDocument::load("order.owl")?;
-    doc.save_as("order.ttl", RdfFormat::CanonicalTurtle)?; // or save_with(path, &SaveOptions::new().format(...))
+    doc.save_in("order.ttl", RdfFormat::CanonicalTurtle)?; // or save_with(path, &SaveOptions::new().format(...))
     println!("{}", doc.content_hash()?); // SHA-256 of the canonical form: equal models, equal hashes, in every library
     Ok(())
 }
@@ -222,6 +222,50 @@ alps merge base.ttl ours.ttl theirs.ttl   # three-way merge into ours.ttl (see b
 The exit code is 0 on success, 1 if a file could not be read or written (or a merge has conflicts), 2 for wrong
 arguments.
 
+## Files, and other places
+
+`PassDocument::open` opens a model from the place where it is stored, and `save_back()` writes it back there:
+
+```rust,no_run
+use alps_api::PassDocument;
+
+fn main() -> alps_api::Result<()> {
+    let doc = PassDocument::open("order.ttl")?; // a file path or file: URI, e.g. from a configuration file
+    // ... edit ...
+    doc.save_back()
+}
+```
+
+`save_back()` never overwrites the work of others. If the stored model has changed since it was opened, it writes
+nothing and fails with `Error::ConcurrentChange`; `merge_with_stored()` then combines both versions (see
+[below](#merging-models-and-git)):
+
+```rust,no_run
+use alps_api::{Error, PassDocument};
+
+fn save(doc: &PassDocument) -> alps_api::Result<()> {
+    match doc.save_back() {
+        Err(Error::ConcurrentChange { .. }) => {
+            let result = doc.merge_with_stored()?; // my changes + what is stored now
+            if result.is_clean() {
+                result.merged().save_back()?; // otherwise look at result.conflicts() first
+            }
+            Ok(())
+        }
+        other => other,
+    }
+}
+```
+
+Without changes (`has_unsaved_changes()`), `save_back()` leaves the file alone. `.ttl` files are written in canonical
+Turtle, the form made for git. `doc.save_as(FileLocation::new(path))` moves a document to another place, replacing
+what is there; `doc.save(path)` writes a copy. For files, the check and the writing are two steps, so a change in the
+very moment between them goes unnoticed.
+
+Other kinds of storage, such as a database, are added by implementing the trait `ModelLocation`: a name, a format, and
+methods that read and write a model as bytes with a revision; `PassDocument::open_at` opens a model there. The rest of
+the program stays the same.
+
 ## Merging models, and git
 
 `merge::three_way(&base, &ours, &theirs)` combines two edits of one model: what either side added or removed is added
@@ -243,7 +287,7 @@ fn main() -> alps_api::Result<()> {
     for conflict in result.conflicts() {
         println!("{conflict}"); // VALUE <...#Customer> <...#hasModelComponentLabel> @en | base: ... | ours: ... | theirs: ...
     }
-    result.merged().save_as("model.ttl", RdfFormat::CanonicalTurtle)?;
+    result.merged().save_in("model.ttl", RdfFormat::CanonicalTurtle)?;
     Ok(())
 }
 ```
@@ -289,6 +333,7 @@ locally. The rules are specified in alps.conformance's
 
 - Load RDF/XML, JSON-LD, Turtle and N-Triples; RDF/XML and JSON-LD are told apart by content. Save in any of them.
 - Save in the canonical Turtle form shared by all PASS libraries, for git; the content hash; the `alps` command line.
+- Open a model from where it is stored and save it back, never over a change by someone else; own kinds of storage.
 - Three-way merge of models with conflicts, also as git's merge driver (`alps merge`).
 - Typed views for process models, layers, subjects, behaviors, states, transitions, conditions, message
   specifications and message exchanges, with kinds (enums) instead of a type per ontology class.

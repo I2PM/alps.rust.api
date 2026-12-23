@@ -1,5 +1,6 @@
 //! A PASS document: loading, reading, editing and saving.
 
+use std::any::Any;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -9,6 +10,8 @@ use crate::graph::PassGraph;
 use crate::internal::text::{js_trim_start, without_bom};
 use crate::internal::{canonical, iri_repair, literal_check, parsers, sha256, validator, writers};
 use crate::issues::{IriHandling, Links, LoadIssue, LoadOptions, ParseOptions, RdfFormat, SaveOptions};
+use crate::location::{ModelLocation, location_of};
+use crate::merge::{self, MergeResult};
 use crate::state::{State, any};
 use crate::term::RdfTerm;
 use crate::validation::{ValidationOptions, ValidationReport};
@@ -25,6 +28,47 @@ struct Shared {
     state: Mutex<State>,
     /// The validation options and the last validation. Locked after `state` when both are needed, never before.
     validation: Mutex<Validation>,
+    /// Where the document is stored. Locked after `state` when both are needed, never before.
+    storage: Mutex<Storage>,
+    /// Held during a save to a location, also while the location writes, so that two saves of the document at the same
+    /// time do not look like changes by someone else. Taken before all other locks; reading and editing never take it.
+    saving: Mutex<()>,
+}
+
+#[derive(Default)]
+struct Storage {
+    origin: Option<Origin>,
+    /// The [`revision`](PassDocument::revision) that is stored at the origin; `None` if the document differs from it
+    /// from the start.
+    stored_revision: Option<u64>,
+    /// Whether the document was read with [`IriHandling::Strict`], from a location or not.
+    strict_iris: bool,
+}
+
+/// The stored state a document started from: where, its revision, and its content as the base of a merge.
+#[derive(Clone)]
+struct Origin {
+    location: Arc<dyn ModelLocation>,
+    revision: String,
+    content: Arc<[u8]>,
+    format: RdfFormat,
+    base_iri: String,
+}
+
+impl Origin {
+    /// Fails if the location gave no revision: the next save could not tell the changes of others then.
+    fn new(
+        location: Arc<dyn ModelLocation>,
+        revision: String,
+        content: Vec<u8>,
+        format: RdfFormat,
+        base_iri: String,
+    ) -> Result<Origin> {
+        if revision.is_empty() {
+            return Err(Error::InvalidOperation(format!("The location gave no revision: {}", location.name())));
+        }
+        Ok(Origin { location, revision, content: content.into(), format, base_iri })
+    }
 }
 
 /// The document's validation options, and its last validation with the revision it was made at and its options.
@@ -76,7 +120,15 @@ impl PassDocument {
         let state = State::new(raw, base_iri.clone());
         let validation = Mutex::new(Validation { options: ValidationOptions::defaults(), last: None });
         PassDocument {
-            shared: Arc::new(Shared { base_iri, load_issues, prefixes, state: Mutex::new(state), validation }),
+            shared: Arc::new(Shared {
+                base_iri,
+                load_issues,
+                prefixes,
+                state: Mutex::new(state),
+                validation,
+                storage: Mutex::default(),
+                saving: Mutex::default(),
+            }),
         }
     }
 
@@ -87,6 +139,10 @@ impl PassDocument {
 
     fn validation(&self) -> MutexGuard<'_, Validation> {
         self.shared.validation.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn storage(&self) -> MutexGuard<'_, Storage> {
+        self.shared.storage.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether two handles are of the same document.
@@ -133,6 +189,37 @@ impl PassDocument {
             validation: options.validation.clone(),
         };
         Self::parse_any(Some(&data), None, &parse)
+    }
+
+    /// Opens the model stored at a location, given as text: a file path or a `file:` URI (see [`location_of`]).
+    /// [`save_back`](Self::save_back) writes it back there. Fails as [`load`](Self::load), and with
+    /// [`Error::InvalidArgument`] if the text names no supported location.
+    pub fn open(location: &str) -> Result<PassDocument> {
+        Self::open_at(location_of(location)?, &LoadOptions::default())
+    }
+
+    /// Opens the model stored at a location; [`save_back`](Self::save_back) writes it back there. The options are
+    /// those of [`load_with`](Self::load_with).
+    pub fn open_at(location: impl ModelLocation + 'static, options: &LoadOptions) -> Result<PassDocument> {
+        let location = shared_location(location);
+        let stored = location.read()?;
+        let parse = ParseOptions {
+            name: Some(location.name()),
+            base_iri: Some(stored.base_iri.clone()),
+            format: Some(stored.format),
+            iri_handling: options.iri_handling,
+            on_issue: options.on_issue.clone(),
+            validation: options.validation.clone(),
+        };
+        let doc = Self::parse_bytes(&stored.content, &parse)?;
+        let origin = Origin::new(location, stored.revision, stored.content, stored.format, stored.base_iri)?;
+        let revision = doc.revision();
+        {
+            let mut storage = doc.storage();
+            storage.origin = Some(origin);
+            storage.stored_revision = Some(revision);
+        }
+        Ok(doc)
     }
 
     /// Parses a document from bytes (RDF/XML in the encoding its XML declaration names, other formats as UTF-8).
@@ -206,6 +293,7 @@ impl PassDocument {
         crate::internal::text::sort_ordinal(&mut declared);
         let doc_base = declared.first().map_or(base_iri.clone(), |s| s.to_string());
         let doc = PassDocument::new(raw, doc_base, issues, Vec::new());
+        doc.storage().strict_iris = !repair;
         if let Some(validation) = &options.validation {
             doc.set_validation_options(validation.clone());
             if validation.validate_on_load() && validation.enabled() {
@@ -394,21 +482,29 @@ impl PassDocument {
     /// and [`RdfFormat::CanonicalTurtle`] for a document whose blank nodes do not form trees or with a language tag
     /// Turtle cannot write (see there); the other formats never fail.
     pub fn serialize(&self, format: RdfFormat, links: Links) -> Result<String> {
-        let graph = {
+        self.serialize_revision(format, links).map(|(text, _)| text)
+    }
+
+    /// The document in a format, and the [`revision`](Self::revision) the text holds: another thread may change the
+    /// document while the text is written.
+    fn serialize_revision(&self, format: RdfFormat, links: Links) -> Result<(String, u64)> {
+        let (graph, models, revision) = {
             let state = self.lock();
-            match links {
+            let graph = match links {
                 Links::BothDirections => state.with_inverse_links(),
                 Links::AsStated => state.raw().clone(),
-            }
+            };
+            (graph, process_model_iris(&state), state.raw().version())
         };
         let written = if format == RdfFormat::CanonicalTurtle {
-            canonical::write(&graph, &self.process_model_iris())
+            canonical::write(&graph, &models)
         } else {
             writers::write(&graph, format, &self.shared.prefixes)
         };
-        written.map_err(|m| Error::Unwritable {
+        let text = written.map_err(|m| Error::Unwritable {
             message: format!("Could not write the document as {}: {m}", format.constant_name()),
-        })
+        })?;
+        Ok((text, revision))
     }
 
     /// The content hash: the lowercase hexadecimal SHA-256 of the document in [`RdfFormat::CanonicalTurtle`] with
@@ -418,9 +514,11 @@ impl PassDocument {
     /// Fails with [`Error::Unwritable`] if the document has no canonical form: blank nodes that do not form trees,
     /// or a language tag Turtle cannot write (see [`RdfFormat::CanonicalTurtle`]).
     pub fn content_hash(&self) -> Result<String> {
-        let graph = self.lock().with_inverse_links();
-        let text =
-            canonical::write(&graph, &self.process_model_iris()).map_err(|message| Error::Unwritable { message })?;
+        let (graph, models) = {
+            let state = self.lock();
+            (state.with_inverse_links(), process_model_iris(&state))
+        };
+        let text = canonical::write(&graph, &models).map_err(|message| Error::Unwritable { message })?;
         Ok(sha256::hex(&text))
     }
 
@@ -431,13 +529,12 @@ impl PassDocument {
         canonical::terms(&graph).map_err(|message| Error::Unwritable { message })
     }
 
-    /// The IRIs of the process models, which decide the default prefix of the canonical form.
-    fn process_model_iris(&self) -> Vec<String> {
-        self.process_models().iter().map(|m| m.iri().to_string()).collect()
-    }
-
     /// Saves the document as UTF-8, in the format the file name suggests, with links in both directions. The text
     /// is produced first, so a failure leaves an existing file intact.
+    ///
+    /// This writes a copy: the document's [`location`](Self::location) stays as it is, and so do its
+    /// [unsaved changes](Self::has_unsaved_changes). [`save_back`](Self::save_back) saves an
+    /// [opened](Self::open) document where it is stored.
     ///
     /// With the document's [`validation_options`](Self::validation_options), it is validated first and, with
     /// [`ValidationOptions::reject_save_with_errors`], not saved if it has errors ([`Error::ValidationFailed`]).
@@ -447,7 +544,7 @@ impl PassDocument {
 
     /// Saves the document as UTF-8 in a format, for example [`RdfFormat::CanonicalTurtle`], whatever the file name
     /// suggests, with links in both directions. See [`save`](Self::save) and [`save_with`](Self::save_with).
-    pub fn save_as(&self, path: impl AsRef<Path>, format: RdfFormat) -> Result<()> {
+    pub fn save_in(&self, path: impl AsRef<Path>, format: RdfFormat) -> Result<()> {
         self.save_with(path, &SaveOptions::new().format(format))
     }
 
@@ -461,6 +558,14 @@ impl PassDocument {
                 Error::InvalidArgument(format!("Cannot tell the format from the file name: {}", path.display()))
             })?,
         };
+        self.validate_for_saving()?;
+        let text = self.serialize(format, options.links)?;
+        std::fs::write(path, text)?;
+        Ok(())
+    }
+
+    /// Validates the document if its options say so before saving; an error if they reject the result.
+    fn validate_for_saving(&self) -> Result<()> {
         let validation = self.validation_options();
         if validation.validate_on_save() && validation.enabled() {
             let report = self.validate();
@@ -471,10 +576,126 @@ impl PassDocument {
                 return Err(Error::ValidationFailed { report });
             }
         }
-        let text = self.serialize(format, options.links)?;
-        std::fs::write(path, text)?;
         Ok(())
     }
+
+    // ---------------------------------------------------------------- location
+
+    /// Where the document was [opened](Self::open) or last saved with [`save_as`](Self::save_as); `None` for documents
+    /// that were created, parsed or loaded with [`load`](Self::load).
+    pub fn location(&self) -> Option<Arc<dyn ModelLocation>> {
+        self.storage().origin.as_ref().map(|o| o.location.clone())
+    }
+
+    /// Whether the document has changes that are not stored at its [`location`](Self::location). True for a document
+    /// without a location.
+    pub fn has_unsaved_changes(&self) -> bool {
+        let state = self.lock();
+        let storage = self.storage();
+        storage.origin.is_none() || storage.stored_revision != Some(state.raw().version())
+    }
+
+    /// Saves the document back to its [`location`](Self::location), with links in both directions. Does nothing
+    /// without [unsaved changes](Self::has_unsaved_changes). Validates first if the
+    /// [`validation_options`](Self::validation_options) say so, as [`save`](Self::save).
+    ///
+    /// Fails with [`Error::ConcurrentChange`] if someone else changed the stored model since the document was opened
+    /// or last saved; nothing is written then, and [`merge_with_stored`](Self::merge_with_stored) helps. Fails with
+    /// [`Error::InvalidOperation`] if the document has no location; use [`save_as`](Self::save_as).
+    ///
+    /// Changes another thread makes to the document during the save may not be in it; they then count as unsaved.
+    pub fn save_back(&self) -> Result<()> {
+        self.origin()?;
+        if !self.has_unsaved_changes() {
+            return Ok(());
+        }
+        self.validate_for_saving()?;
+        let _saving = self.shared.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.has_unsaved_changes() {
+            return Ok(()); // another thread has just saved them
+        }
+        let from = self.origin()?;
+        let format = from.location.format()?;
+        self.store(from.location, format, Some(&from.revision))
+    }
+
+    /// Saves the document to a location, replacing what is stored there, and makes it the document's
+    /// [`location`](Self::location). With the document's own location it overwrites the changes of others. A failure
+    /// leaves the document's location as it was. Validates first, as [`save_back`](Self::save_back).
+    ///
+    /// To write a copy to a file in a named format, see [`save_in`](Self::save_in).
+    pub fn save_as(&self, location: impl ModelLocation + 'static) -> Result<()> {
+        let location = shared_location(location);
+        let format = location.format()?;
+        self.validate_for_saving()?;
+        let _saving = self.shared.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        self.store(location, format, None)
+    }
+
+    /// Writes the document to a location, which then is its origin. Called with `saving` locked.
+    fn store(
+        &self,
+        location: Arc<dyn ModelLocation>,
+        format: RdfFormat,
+        expected_revision: Option<&str>,
+    ) -> Result<()> {
+        let (text, stored_revision) = self.serialize_revision(format, Links::default())?;
+        let revision = location.write(text.as_bytes(), expected_revision)?;
+        let origin = Origin::new(location, revision, text.into_bytes(), format, self.base_iri().to_string())?;
+        let mut storage = self.storage();
+        storage.origin = Some(origin);
+        storage.stored_revision = Some(stored_revision);
+        Ok(())
+    }
+
+    /// Merges this document with the model stored at its [`location`](Self::location) now, after
+    /// [`save_back`](Self::save_back) failed with [`Error::ConcurrentChange`]: `base` is the state that was opened or
+    /// last saved, `ours` this document, `theirs` the stored one (see [`merge::three_way`]). This document and the
+    /// stored model are not changed. The merged document has the same location and this document's validation options:
+    /// look at the conflicts, then `save_back` it.
+    ///
+    /// Fails with [`Error::InvalidOperation`] if the document has no location, as reading the location if that fails,
+    /// and with [`Error::Unwritable`] if one of the documents cannot be merged.
+    pub fn merge_with_stored(&self) -> Result<MergeResult> {
+        let from = self.origin()?;
+        let strict_iris = self.storage().strict_iris;
+        let now = from.location.read()?;
+        let name = from.location.name();
+        // as the document was read, but without telling listeners or validating
+        let reload = |content: &[u8], format: RdfFormat, base_iri: &str| {
+            let handling = if strict_iris { IriHandling::Strict } else { IriHandling::Repair };
+            let options = ParseOptions::new().format(format).base_iri(base_iri).name(&name).iri_handling(handling);
+            Self::parse_bytes(content, &options)
+        };
+        let base = reload(&from.content, from.format, &from.base_iri)?;
+        let theirs = reload(&now.content, now.format, &now.base_iri)?;
+        let result = merge::three_way(&base, self, &theirs)?;
+        let origin = Origin::new(from.location, now.revision, now.content, now.format, now.base_iri)?;
+        let merged = result.merged();
+        merged.set_validation_options(self.validation_options());
+        *merged.storage() = Storage { origin: Some(origin), stored_revision: None, strict_iris };
+        Ok(result)
+    }
+
+    fn origin(&self) -> Result<Origin> {
+        self.storage()
+            .origin
+            .clone()
+            .ok_or_else(|| Error::InvalidOperation("The document has no location; use save_as".to_string()))
+    }
+}
+
+/// The location behind an `Arc`; one that is an `Arc` already, as from [`PassDocument::location`], is not wrapped again.
+fn shared_location(location: impl ModelLocation + 'static) -> Arc<dyn ModelLocation> {
+    match (&location as &dyn Any).downcast_ref::<Arc<dyn ModelLocation>>() {
+        Some(shared) => shared.clone(),
+        None => Arc::new(location),
+    }
+}
+
+/// The IRIs of the process models, which decide the default prefix of the canonical form.
+fn process_model_iris(state: &State) -> Vec<String> {
+    state.elements(ProcessModel::accepts).iter().map(|n| n.value().to_string()).collect()
 }
 
 impl std::fmt::Debug for PassDocument {

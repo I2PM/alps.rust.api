@@ -18,8 +18,10 @@ pub enum RdfFormat {
     JsonLd,
     /// Turtle in the canonical form shared by all PASS libraries: one statement per line, sorted, with fixed prefixes
     /// and blank node names computed from their content, so that every library writes the same text for the same
-    /// model and git can diff and merge it line by line. Reading it is reading Turtle. No file extension selects it;
-    /// name it when saving ([`SaveOptions::format`], [`PassDocument::save_as`](crate::PassDocument::save_as)).
+    /// model and git can diff and merge it line by line. Reading it is reading Turtle. Saving
+    /// to a path never selects it by the extension; name it ([`SaveOptions::format`],
+    /// [`PassDocument::save_in`](crate::PassDocument::save_in)). A [`FileLocation`](crate::FileLocation) writes `.ttl`
+    /// files in it.
     ///
     /// The blank nodes must form trees (each is the object of at most one statement, and none can reach itself), as
     /// the blank nodes of OWL restrictions, data ranges and lists do, and language tags must be ones Turtle can write

@@ -75,12 +75,12 @@ fn merges_as_a_git_merge_driver() -> Result<()> {
     subject.set_label(Some("Customer"), "en");
     // git's temporary files have no extension: --path tells the format
     let (b, o, t) = (dir.join("b"), dir.join("o"), dir.join("t"));
-    base.save_as(&b, RdfFormat::CanonicalTurtle)?;
+    base.save_in(&b, RdfFormat::CanonicalTurtle)?;
     subject.set_label(Some("Client"), "en");
-    base.save_as(&o, RdfFormat::CanonicalTurtle)?;
+    base.save_in(&o, RdfFormat::CanonicalTurtle)?;
     subject.set_label(Some("Customer"), "en");
     subject.set_label(Some("Kunde"), "de");
-    base.save_as(&t, RdfFormat::CanonicalTurtle)?;
+    base.save_in(&t, RdfFormat::CanonicalTurtle)?;
 
     let clean = run(&["merge", s(&b), s(&o), s(&t), "--path", "model.ttl"]);
     assert_eq!(clean.code, 0, "{}", clean.err);
@@ -93,7 +93,7 @@ fn merges_as_a_git_merge_driver() -> Result<()> {
 
     // a conflict: exit code 1, the file still written, the conflict on stderr and as a comment
     subject.set_label(Some("Buyer"), "en");
-    base.save_as(&t, RdfFormat::CanonicalTurtle)?;
+    base.save_in(&t, RdfFormat::CanonicalTurtle)?;
     let out = dir.join("merged.ttl");
     let conflict = run(&["merge", s(&b), s(&o), s(&t), "--path", "model.ttl", "--output", s(&out)]);
     assert_eq!(conflict.code, 1);

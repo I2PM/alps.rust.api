@@ -4,13 +4,17 @@
 
 - New: `RdfFormat::CanonicalTurtle`, a Turtle form that every PASS library writes byte for byte the same (one
   statement per line, sorted, fixed prefixes, blank node names from their content), for git diffs and merges; and
-  `doc.content_hash()`, the SHA-256 of that form (the library's own SHA-256, no new dependency). `doc.save_as(path,
+  `doc.content_hash()`, the SHA-256 of that form (the library's own SHA-256, no new dependency). `doc.save_in(path,
   format)` saves to a file in a named format. A document whose blank nodes are not trees, or with a language tag
   Turtle cannot write (such as `en_US` from RDF/XML), has no canonical form: `Error::Unwritable`. `RdfFormat` gains a variant, so a `match` over it needs the new arm.
 - Saving in RDF/XML is refused (`Error::Unwritable`, nothing written), as by the reference, if an IRI or a literal
   contains a character XML 1.0 does not allow (U+0000–U+0008, U+000B, U+000C, U+000E–U+001F, U+FFFE, U+FFFF).
 - New: the `alps` command line (binary target of the crate): `convert` between all formats including the canonical
   one, and `hash`.
+- New: `PassDocument::open(location)` opens a model from where it is stored and `doc.save_back()` writes it back, but
+  never over a change by someone else (`Error::ConcurrentChange`); `doc.merge_with_stored()` combines both versions.
+  `ModelLocation` stands for the place: files now (`FileLocation`), own kinds of storage by implementing it.
+  `PassDocument::open_at` opens a location with load options, `doc.save_as(location)` moves a document.
 - New: `merge::three_way(&base, &ours, &theirs)`, a three-way merge of PASS models with conflicts
   (`ConflictKind::Value`, `Deleted`, `Invalid`), and the command `alps merge`, usable as git's merge driver (see the
   README).

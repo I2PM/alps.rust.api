@@ -35,6 +35,9 @@
 //! Documents and element views are cheap handles (clone them freely); documents are `Send` and `Sync`.
 //! [`PassDocument::validate`] checks a document against the rules of PASS and ALPS; [`ProcessModel::snapshot`]
 //! copies a model into plain immutable data; [`sisi`] simulates a model and runs the model check of the Visio add-in.
+//! [`PassDocument::open`] opens a model from where it is stored and [`PassDocument::save_back`] writes it back, but
+//! never over a change by someone else; [`ModelLocation`] stands for the place: a file, or a storage of your own.
+//!
 //! Logging goes through the [`log`](https://docs.rs/log) facade: loading with issues gives a warning.
 //!
 //! [`RdfFormat::CanonicalTurtle`] writes the Turtle form that every PASS library writes byte for byte the same, for
@@ -97,6 +100,7 @@ mod error;
 mod graph;
 mod issues;
 mod kinds;
+mod location;
 pub mod merge;
 pub mod sisi;
 mod snapshot;
@@ -149,6 +153,7 @@ pub use issues::{
     IriHandling, IssueListener, Links, LoadIssue, LoadIssueKind, LoadOptions, ParseOptions, RdfFormat, SaveOptions,
 };
 pub use kinds::{AlpsTransitionType, BehaviorKind, ConditionKind, LayerKind, StateKind, SubjectKind, TransitionKind};
+pub use location::{FileLocation, ModelLocation, StoredModel, location_of};
 pub use snapshot::{
     DayTimeDuration, ElementSnapshot, MessageExchangeSnapshot, MessageSpecificationSnapshot, ProcessSnapshot,
     StateSnapshot, SubjectBehaviorSnapshot, SubjectSnapshot, TransitionSnapshot,
