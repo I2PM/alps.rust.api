@@ -246,7 +246,8 @@ fn documents_without_location() -> Result<()> {
     customer(&opened).set_label(Some("Client"), "en");
     opened.save(dir.join("copy.ttl"))?;
     assert!(opened.has_unsaved_changes(), "save(path) writes a copy; the document stays where it was");
-    assert!(matches!(location_of("https://example.org/model"), Err(Error::InvalidArgument(_))));
+    // models on a server need the feature "http"
+    assert_eq!(location_of("https://example.org/model").is_ok(), cfg!(feature = "http"));
     Ok(())
 }
 

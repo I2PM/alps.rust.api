@@ -17,6 +17,8 @@ of the reference on the shared conformance suite (every file of its 44 models an
 alps-api = { git = "https://github.com/I2PM/alps.rust.api", tag = "v1.1.1" }
 ```
 
+The cargo feature `http` (`features = ["http"]`), off by default, adds [models on a server](#on-a-server).
+
 (Once the crate is on crates.io, `alps-api = "1.1.1"` is enough.)
 
 **New to the library?** [Getting started](https://github.com/I2PM/alps.rust.api/blob/main/docs/GETTING_STARTED.md) builds, saves, loads, checks and walks through a
@@ -262,6 +264,48 @@ Turtle, the form made for git. `doc.save_as(FileLocation::new(path))` moves a do
 what is there; `doc.save(path)` writes a copy. For files, the check and the writing are two steps, so a change in the
 very moment between them goes unnoticed.
 
+### On a server
+
+With the cargo feature `http`, the location can also be the address of a model on a server; nothing else in the program
+changes:
+
+```rust,no_run
+use alps_api::PassDocument;
+
+fn main() -> alps_api::Result<()> {
+    let doc = PassDocument::open("https://server/dataset/data?graph=http%3A%2F%2Fexample.org%2Forder")?;
+    // ... edit ...
+    doc.save_back()
+}
+```
+
+This is a named graph of a triple store that speaks the SPARQL 1.1 Graph Store Protocol, such as
+[Apache Jena Fuseki](https://jena.apache.org/documentation/fuseki2/) or [Oxigraph](https://github.com/oxigraph/oxigraph)
+(both are tested). `HttpLocation::graph` builds the address, and takes a login if the server wants one:
+
+```rust,no_run
+use alps_api::{HttpLocation, LoadOptions, Login, PassDocument};
+
+fn open(user: &str, password: &str) -> alps_api::Result<PassDocument> {
+    let order = HttpLocation::graph("https://server/dataset/data", "http://example.org/order")?
+        .with_credentials(Login::basic(user, password)?); // or Login::bearer(token)
+    PassDocument::open_at(order, &LoadOptions::default())
+}
+```
+
+Any other web address of a model file works too; saving needs a server that accepts `PUT` there.
+
+- **Changes of others** are noticed as with files: the library compares the model's content before writing. If the
+  server sends an `ETag`, the write is bound to exactly that state; Fuseki and Oxigraph send none, so a change in the
+  very moment between the check and the writing goes unnoticed.
+- **Logins** are sent over HTTPS only, or to your own computer, and never to another address the server points to. They
+  do not belong into the address. A closure or an own implementation of `Credentials` can ask the user or renew a token.
+- **Values** may come back written differently: Fuseki's database and Oxigraph store `007` as `7`; Oxigraph also stores
+  `PT0H30M` as `PT30M` and `xsd:positiveInteger` as `xsd:integer`. The library does not take that for a change.
+- **Dependencies**: the feature adds the HTTP client [ureq](https://crates.io/crates/ureq) with the operating system's
+  TLS and certificates (on Linux that is OpenSSL: building needs its development files, such as `libssl-dev`, and
+  `pkg-config`). Without the feature, a web address gives an error that names it.
+
 Other kinds of storage, such as a database, are added by implementing the trait `ModelLocation`: a name, a format, and
 methods that read and write a model as bytes with a revision; `PassDocument::open_at` opens a model there. The rest of
 the program stays the same.
@@ -334,6 +378,7 @@ locally. The rules are specified in alps.conformance's
 - Load RDF/XML, JSON-LD, Turtle and N-Triples; RDF/XML and JSON-LD are told apart by content. Save in any of them.
 - Save in the canonical Turtle form shared by all PASS libraries, for git; the content hash; the `alps` command line.
 - Open a model from where it is stored and save it back, never over a change by someone else; own kinds of storage.
+- Models on a server (cargo feature `http`): triple stores such as Fuseki and Oxigraph, or any web address.
 - Three-way merge of models with conflicts, also as git's merge driver (`alps merge`).
 - Typed views for process models, layers, subjects, behaviors, states, transitions, conditions, message
   specifications and message exchanges, with kinds (enums) instead of a type per ontology class.
@@ -393,21 +438,25 @@ Known differences from the reference:
 
 ## Development
 
-The toolchain needs nothing but Rust (edition 2024, Rust 1.88 or later).
+The toolchain needs nothing but Rust (edition 2024, Rust 1.88 or later); on Linux the feature `http` also needs
+OpenSSL's development files.
 
 ```sh
 cargo build
 cargo test                       # unit tests, the API, validation, snapshots, SiSi, the command line, the suite
+cargo test --features http       # also models on a server, against an imitation, and the examples of this README
+ALPS_SERVERS="<address>;<address>|<user>|<password>" cargo test --features http --test real_servers   # triple stores
 cargo test --release --lib       # also checks that editing 1,000 states takes well under a second
 ALPS_COMPARE="<models>=<expected>;..." cargo test --test real_models   # real models, see tests/real_models.rs
-cargo clippy --all-targets && cargo fmt --check
+cargo clippy --all-targets --features http && cargo fmt --check
 node tools/generate.mjs          # after replacing an ontology or the shapes in resources/
 java tools/CharsetTables.java    # writes src/generated/charsets.rs from Java's charsets
 ```
 
 `.cargo/config.toml` selects getrandom's legacy Windows backend for the `x86_64-pc-windows-gnu` target, because a
 self-contained GNU toolchain cannot build the default one (it has no assembler for dlltool); it changes nothing for
-crates that depend on this one.
+crates that depend on this one. For the same reason `Cargo.lock` holds back `native-tls` (0.2.15) and `schannel`
+(0.1.27): newer versions of `schannel` need the assembler too. Programs that use the library are not bound to them.
 
 ## Related projects
 

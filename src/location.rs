@@ -1,4 +1,4 @@
-//! Where a model is stored: the trait [`ModelLocation`], and files.
+//! Where a model is stored: the trait [`ModelLocation`], and files. (Servers: `http.rs`.)
 
 use std::fmt;
 use std::io::ErrorKind;
@@ -14,8 +14,8 @@ use crate::issues::RdfFormat;
 /// [`PassDocument::save_back`](crate::PassDocument::save_back) writes it back to. A program that uses locations does
 /// not depend on the kind of storage; [`location_of`] chooses it from a text, for example from a configuration file.
 ///
-/// The library brings files ([`FileLocation`]). Other storages (a database, a web service) are added by implementing
-/// this trait: methods that read and write a whole model as bytes, with a revision that tells whether it has changed.
+/// The library brings files ([`FileLocation`]) and, with the cargo feature `http`, models on a server
+/// (`HttpLocation`). Other storages, such as a database, are added by implementing this trait: methods that read and write a whole model as bytes, with a revision that tells whether it has changed.
 /// An `Arc` of a location is a location too, so a program can keep a handle to its own.
 ///
 /// ```
@@ -106,14 +106,21 @@ pub struct StoredModel {
 }
 
 /// The location a text names, for example from a configuration file: a file path or a `file:` URI (see
-/// [`FileLocation`]).
+/// [`FileLocation`]), or, with the cargo feature `http`, the `http:` or `https:` address of a model on a server (see
+/// `HttpLocation`, also for servers that want a login).
 ///
-/// Fails with [`Error::InvalidArgument`] for `http:` and `https:`, which are not supported yet, and for a `file:` URI
-/// that names no file.
+/// Fails with [`Error::InvalidArgument`] for a `file:` URI that names no file, and for an `http:` or `https:` address
+/// that is not valid, contains a user name or password, or is used without the feature `http`.
 pub fn location_of(location: &str) -> Result<Arc<dyn ModelLocation>> {
     let starts_with = |scheme: &str| location.get(..scheme.len()).is_some_and(|s| s.eq_ignore_ascii_case(scheme));
-    if starts_with("http://") || starts_with("https://") {
-        return Err(Error::InvalidArgument(format!("Models on a server are not supported yet: {location}")));
+    if starts_with("http:") || starts_with("https:") {
+        #[cfg(feature = "http")]
+        return Ok(Arc::new(crate::http::HttpLocation::at(location)?));
+        // without the address: it may contain a password
+        #[cfg(not(feature = "http"))]
+        return Err(Error::InvalidArgument(
+            "Models on a server need the cargo feature \"http\" of the crate alps-api".to_string(),
+        ));
     }
     let path = if starts_with("file:") {
         path_of_uri(&location["file:".len()..])
@@ -294,7 +301,16 @@ mod tests {
         }
         assert_eq!(name("files/x.ttl").unwrap(), "files/x.ttl");
         for server in ["https://example.org/m", "HTTP://example.org/m"] {
-            assert!(name(server).unwrap_err().contains("not supported yet"), "{server}");
+            if cfg!(feature = "http") {
+                assert_eq!(name(server).unwrap(), server);
+            } else {
+                assert!(name(server).unwrap_err().contains("feature \"http\""), "{server}");
+            }
+        }
+        // never taken as a file name, never shown
+        for refused in ["https://user:geheim@example.org/m", "Https:/user:geheim@example.org/m", "http:geheim@x"] {
+            let message = name(refused).unwrap_err();
+            assert!(!message.contains("geheim"), "{message}");
         }
     }
 }

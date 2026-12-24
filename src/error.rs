@@ -31,7 +31,8 @@ pub enum Error {
         /// content hash `Cannot write canonical Turtle: ...`).
         message: String,
     },
-    /// Reading or writing a file failed.
+    /// Reading or writing a file, or a model on a server, failed. The kind
+    /// [`NotFound`](std::io::ErrorKind::NotFound) means that there is no file or model at that place.
     Io(std::io::Error),
     /// The operation is not possible in the model's current state (an element that already exists, a state that
     /// belongs to no behavior, a transition kind that carries no message, ...).

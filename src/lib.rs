@@ -36,7 +36,9 @@
 //! [`PassDocument::validate`] checks a document against the rules of PASS and ALPS; [`ProcessModel::snapshot`]
 //! copies a model into plain immutable data; [`sisi`] simulates a model and runs the model check of the Visio add-in.
 //! [`PassDocument::open`] opens a model from where it is stored and [`PassDocument::save_back`] writes it back, but
-//! never over a change by someone else; [`ModelLocation`] stands for the place: a file, or a storage of your own.
+//! never over a change by someone else; [`ModelLocation`] stands for the place: a file, a server, or a storage of your
+//! own. Models on a server (`HttpLocation`: triple stores such as Fuseki and Oxigraph, or any web address) need the
+//! cargo feature `http`, which is off by default and adds the HTTP client `ureq` with the operating system's TLS.
 //!
 //! Logging goes through the [`log`](https://docs.rs/log) facade: loading with issues gives a warning.
 //!
@@ -46,6 +48,7 @@
 //! driver through `alps merge`.
 
 #![warn(missing_docs)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 /// An enum with constant names (`LINK_TYPES`), Display and FromStr, as the other libraries write them.
 macro_rules! named_enum {
@@ -98,6 +101,8 @@ mod document;
 mod element;
 mod error;
 mod graph;
+#[cfg(feature = "http")]
+mod http;
 mod issues;
 mod kinds;
 mod location;
@@ -149,6 +154,9 @@ pub use element::{
 pub use error::{Error, Result};
 pub use generated::vocabulary::{alps, standard_pass};
 pub use graph::PassGraph;
+#[cfg(feature = "http")]
+#[cfg_attr(docsrs, doc(cfg(feature = "http")))]
+pub use http::{Credentials, HttpLocation, Login};
 pub use issues::{
     IriHandling, IssueListener, Links, LoadIssue, LoadIssueKind, LoadOptions, ParseOptions, RdfFormat, SaveOptions,
 };
@@ -165,7 +173,7 @@ pub use validation::{Check, ReportListener, Severity, ValidationIssue, Validatio
 #[cfg(test)]
 mod tests;
 
-/// The README's examples compile.
-#[cfg(doctest)]
+/// The README's examples compile (one of them needs the feature `http`).
+#[cfg(all(doctest, feature = "http"))]
 #[doc = include_str!("../README.md")]
 struct ReadmeExamples;

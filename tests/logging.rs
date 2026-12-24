@@ -64,11 +64,84 @@ fn logs_load_issues_as_warnings() {
     );
 }
 
+/// A model in memory whose text the test can change; its revision is the text.
+struct Memory(Mutex<String>);
+
+impl ModelLocation for Memory {
+    fn name(&self) -> String {
+        "memory".to_string()
+    }
+
+    fn format(&self) -> Result<RdfFormat> {
+        Ok(RdfFormat::NTriples)
+    }
+
+    fn read(&self) -> Result<StoredModel> {
+        let text = self.0.lock().unwrap().clone();
+        let (content, base_iri) = (text.clone().into_bytes(), "http://x/m".to_string());
+        Ok(StoredModel { content, format: RdfFormat::NTriples, base_iri, revision: text })
+    }
+
+    fn write(&self, content: &[u8], _: Option<&str>) -> Result<String> {
+        *self.0.lock().unwrap() = String::from_utf8_lossy(content).into_owned();
+        Ok(self.0.lock().unwrap().clone())
+    }
+}
+
+const INVALID_LITERAL: &str = "<http://x/a> <http://x/p> \"x\"^^<http://www.w3.org/2001/XMLSchema#integer> .\n";
+
+#[test]
+fn a_merge_does_not_log_load_issues_again() -> Result<()> {
+    let _turn = capture();
+    let memory = std::sync::Arc::new(Memory(Mutex::new(INVALID_LITERAL.to_string())));
+    let doc = PassDocument::open_at(memory.clone(), &LoadOptions::default())?;
+    assert_eq!(records().len(), 1, "{:?}", records());
+    memory.0.lock().unwrap().push_str("<http://x/b> <http://x/p> \"y\" .\n");
+    doc.merge_with_stored()?;
+    let warnings: Vec<_> = records().into_iter().filter(|r| r.starts_with("WARN")).collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    Ok(())
+}
+
+/// A server that answers every GET with one model and accepts every PUT.
+#[cfg(feature = "http")]
+#[test]
+fn models_on_a_server_log_their_load_issues_once() -> Result<()> {
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    let _turn = capture();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let address = format!("http://{}/m.nt", listener.local_addr()?);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.expect("a connection");
+            let mut input = BufReader::new(stream.try_clone().unwrap());
+            let (mut head, mut length) = (String::new(), 0);
+            while input.read_line(&mut head).unwrap() > 2 {
+                let last = head.lines().last().unwrap().to_ascii_lowercase();
+                if let Some(n) = last.strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+            }
+            input.read_exact(&mut vec![0; length]).unwrap();
+            let body = if head.starts_with("GET") { INVALID_LITERAL } else { "" };
+            let headers = format!("Content-Type: application/n-triples\r\nContent-Length: {}", body.len());
+            write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\n{headers}\r\n\r\n{body}").unwrap();
+        }
+    });
+    let doc = PassDocument::open(&address)?;
+    doc.add_statement(&RdfTerm::iri("http://x/c"), &RdfTerm::iri("http://x/p"), &RdfTerm::string("z"));
+    doc.save_back()?;
+    let warnings: Vec<_> = records().into_iter().filter(|r| r.starts_with("WARN")).collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    Ok(())
+}
+
 #[test]
 fn logs_sisi_and_the_model_check() {
     let Some(suite) = common::suite() else { return };
-    let doc = PassDocument::load(suite.join("models").join("basic").join("Example5.owl")).expect("Example5");
     let _turn = capture();
+    let doc = PassDocument::load(suite.join("models").join("basic").join("Example5.owl")).expect("Example5");
     doc.validate();
     sisi::model_check(&doc.process_models()[0], &ModelCheckOptions::defaults().with_validation());
     let records = records();

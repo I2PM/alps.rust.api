@@ -13,8 +13,12 @@
   one, and `hash`.
 - New: `PassDocument::open(location)` opens a model from where it is stored and `doc.save_back()` writes it back, but
   never over a change by someone else (`Error::ConcurrentChange`); `doc.merge_with_stored()` combines both versions.
-  `ModelLocation` stands for the place: files now (`FileLocation`), own kinds of storage by implementing it.
+  `ModelLocation` stands for the place: files (`FileLocation`), servers, or own kinds of storage by implementing it.
   `PassDocument::open_at` opens a location with load options, `doc.save_as(location)` moves a document.
+- New: models on a server, with the cargo feature `http` (off by default; it adds the HTTP client `ureq` with the
+  operating system's TLS). `PassDocument::open("https://...")` works with triple stores that speak the SPARQL 1.1 Graph
+  Store Protocol (tested with Apache Jena Fuseki and Oxigraph) and with model files at any web address; `HttpLocation`
+  takes `Credentials`, such as a `Login`, for servers with a login.
 - New: `merge::three_way(&base, &ours, &theirs)`, a three-way merge of PASS models with conflicts
   (`ConflictKind::Value`, `Deleted`, `Invalid`), and the command `alps merge`, usable as git's merge driver (see the
   README).

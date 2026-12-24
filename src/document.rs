@@ -188,10 +188,11 @@ impl PassDocument {
             on_issue: options.on_issue.clone(),
             validation: options.validation.clone(),
         };
-        Self::parse_any(Some(&data), None, &parse)
+        Self::parse_any(Some(&data), None, &parse, true)
     }
 
-    /// Opens the model stored at a location, given as text: a file path or a `file:` URI (see [`location_of`]).
+    /// Opens the model stored at a location, given as text: a file path, a `file:` URI or, with the cargo feature
+    /// `http`, the address of a model on a server (see [`location_of`]).
     /// [`save_back`](Self::save_back) writes it back there. Fails as [`load`](Self::load), and with
     /// [`Error::InvalidArgument`] if the text names no supported location.
     pub fn open(location: &str) -> Result<PassDocument> {
@@ -225,7 +226,12 @@ impl PassDocument {
     /// Parses a document from bytes (RDF/XML in the encoding its XML declaration names, other formats as UTF-8).
     /// See [`parse`](Self::parse).
     pub fn parse_bytes(data: &[u8], options: &ParseOptions) -> Result<PassDocument> {
-        Self::parse_any(Some(data), None, options)
+        Self::parse_any(Some(data), None, options, true)
+    }
+
+    /// Parses statements whose issues were logged before, such as a stored state for a comparison: logs nothing.
+    pub(crate) fn parse_quietly(data: &[u8], options: &ParseOptions) -> Result<PassDocument> {
+        Self::parse_any(Some(data), None, options, false)
     }
 
     /// Parses a document from text. Without a format, it is taken from the content (and the name, if given): Turtle
@@ -233,10 +239,15 @@ impl PassDocument {
     /// correctly. Invalid IRIs are repaired and reported ([`load_issues`](Self::load_issues)), or refused with
     /// [`IriHandling::Strict`].
     pub fn parse(text: &str, options: &ParseOptions) -> Result<PassDocument> {
-        Self::parse_any(None, Some(text), options)
+        Self::parse_any(None, Some(text), options, true)
     }
 
-    fn parse_any(data: Option<&[u8]>, text_data: Option<&str>, options: &ParseOptions) -> Result<PassDocument> {
+    fn parse_any(
+        data: Option<&[u8]>,
+        text_data: Option<&str>,
+        options: &ParseOptions,
+        logged: bool,
+    ) -> Result<PassDocument> {
         let name = options.name.clone().unwrap_or_default();
         let base_iri = options.base_iri.clone().unwrap_or_else(|| DEFAULT_BASE.to_string());
         // as the reference: every format is decoded honoring a byte order mark and an XML declaration's encoding
@@ -281,7 +292,7 @@ impl PassDocument {
                 listener(issue);
             }
         }
-        if let Some(first) = issues.first() {
+        if let Some(first) = issues.first().filter(|_| logged) {
             let shown = if name.is_empty() { "a document" } else { &name };
             log::warn!("Loaded {shown} with {} issue(s); first: {}", issues.len(), first.message());
         }
@@ -661,11 +672,11 @@ impl PassDocument {
         let strict_iris = self.storage().strict_iris;
         let now = from.location.read()?;
         let name = from.location.name();
-        // as the document was read, but without telling listeners or validating
+        // as the document was read, but without telling listeners, logging or validating
         let reload = |content: &[u8], format: RdfFormat, base_iri: &str| {
             let handling = if strict_iris { IriHandling::Strict } else { IriHandling::Repair };
             let options = ParseOptions::new().format(format).base_iri(base_iri).name(&name).iri_handling(handling);
-            Self::parse_bytes(content, &options)
+            Self::parse_quietly(content, &options)
         };
         let base = reload(&from.content, from.format, &from.base_iri)?;
         let theirs = reload(&now.content, now.format, &now.base_iri)?;

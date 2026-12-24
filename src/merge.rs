@@ -146,7 +146,9 @@ pub fn three_way(base: &PassDocument, ours: &PassDocument, theirs: &PassDocument
     let mut text: Vec<&str> = merged.into_iter().collect();
     sort_ordinal(&mut text);
     let text = text.join("\n") + "\n";
-    let result = PassDocument::parse(&text, &ParseOptions::new().format(RdfFormat::NTriples).base_iri(ours.base_iri()))
+    // quietly: any issues are those of the merged documents, logged when these were loaded
+    let options = ParseOptions::new().format(RdfFormat::NTriples).base_iri(ours.base_iri());
+    let result = PassDocument::parse_quietly(text.as_bytes(), &options)
         .map_err(|e| Error::InvalidOperation(format!("The merged statements could not be read: {e}")))?;
 
     let mut conflicts = Vec::new();

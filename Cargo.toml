@@ -16,12 +16,23 @@ include = ["/src/**/*.rs", "/Cargo.toml", "/README.md", "/CHANGELOG.md", "/LICEN
 [lib]
 name = "alps_api"
 
+[features]
+default = []
+# Models on a server: HttpLocation, and http(s) addresses in location_of and PassDocument::open.
+http = ["dep:ureq"]
+
+[package.metadata.docs.rs]
+features = ["http"]
+
 [dependencies]
 log = "0.4.35"
 oxjsonld = "0.2.8"
 oxrdf = "0.3.6"
 oxrdfxml = "0.2.6"
 oxttl = "0.2.6"
+# TLS of the operating system (native-tls): it checks certificates against the system's store, and builds without a C
+# compiler, which both cryptography backends of rustls need.
+ureq = { version = "3.6", optional = true, default-features = false, features = ["native-tls-no-default"] }
 
 [dev-dependencies]
 serde_json = "1.0.157"
