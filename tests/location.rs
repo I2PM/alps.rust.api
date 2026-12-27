@@ -29,7 +29,7 @@ impl Folder {
     }
 
     fn open(&self) -> PassDocument {
-        PassDocument::open(text(&self.model())).expect("opened")
+        PassDocument::open(self.model()).expect("opened")
     }
 }
 
@@ -80,7 +80,7 @@ fn opens_edits_and_saves_back() -> Result<()> {
     customer(&doc).set_label(Some("Kunde"), "de");
     doc.save_back()?; // a second save knows its own first one
     let path = text(&file).replace('\\', "/").replace(' ', "%20");
-    let again = PassDocument::open(&format!("file:///{}", path.trim_start_matches('/')))?;
+    let again = PassDocument::open(format!("file:///{}", path.trim_start_matches('/')))?;
     assert_eq!(customer(&again).label(), "Client");
     assert_eq!(label(&again, "de").as_deref(), Some("Kunde"));
     let stored = std::fs::read_to_string(&file)?;
@@ -359,12 +359,7 @@ impl ModelLocation for Memory {
 
     fn read(&self) -> Result<StoredModel> {
         let stored = self.stored.lock().unwrap();
-        Ok(StoredModel {
-            content: stored.0.clone(),
-            format: RdfFormat::JsonLd,
-            base_iri: "http://example.org/m".to_string(),
-            revision: format!("v{}", stored.1),
-        })
+        Ok(StoredModel::new(stored.0.clone(), RdfFormat::JsonLd, "http://example.org/m", format!("v{}", stored.1)))
     }
 
     fn write(&self, content: &[u8], expected_revision: Option<&str>) -> Result<String> {

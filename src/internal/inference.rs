@@ -2,15 +2,17 @@
 //! alps.java.api's PassInference through alps.typescript.api and alps.net.api): as in RDFS without domain and range,
 //! plus the inverse of every owl:inverseOf pair.
 //!
-//! The hierarchies are closed in advance, so every conclusion follows from a single statement: adding a statement
-//! adds its conclusions, and removing one withdraws each of its conclusions that no remaining statement supports.
+//! The hierarchies are closed, so every conclusion follows from a single statement: adding a statement adds its
+//! conclusions, and removing one withdraws each of its conclusions that no remaining statement supports. What is above
+//! a class or property is worked out when it is first needed: for all of them at once, a file with a chain of some
+//! thousand classes would use up the memory.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use crate::generated::schema;
 use crate::graph::PassGraph;
-use crate::term::{RdfTerm, RdfTriple};
+use crate::term::{RdfTerm, RdfTriple, TermBuild};
 
 pub(crate) const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 pub(crate) const SUB_CLASS: &str = "http://www.w3.org/2000/01/rdf-schema#subClassOf";
@@ -30,57 +32,51 @@ pub(crate) struct Entailment {
     pub inverse: bool,
 }
 
+type Terms = HashSet<RdfTerm, TermBuild>;
+
+/// What the statements say about one class.
+#[derive(Default)]
+struct Class {
+    direct: Vec<RdfTerm>,
+    /// All its super-classes, without itself.
+    all: OnceLock<Terms>,
+}
+
+/// What the statements say about one property.
+#[derive(Default)]
+struct Property {
+    super_properties: Vec<RdfTerm>,
+    inverses: Vec<RdfTerm>,
+    /// Everything a statement of it makes true.
+    entailed: OnceLock<Arc<[Entailment]>>,
+}
+
 /// The closed hierarchies of one set of hierarchy statements.
 pub(crate) struct Hierarchy {
-    super_classes: HashMap<String, HashSet<String>>,
-    super_properties: HashMap<String, HashSet<String>>,
-    inverses: HashMap<String, HashSet<String>>,
-    /// Everything a statement of each property makes true, for every property the hierarchy knows.
-    entailed: HashMap<String, Arc<[Entailment]>>,
-    /// The super-classes of each class, as terms.
-    super_class_terms: HashMap<String, Vec<RdfTerm>>,
+    /// The classes that have super-classes.
+    classes: HashMap<String, Class>,
+    /// The properties that have super-properties or inverses.
+    properties: HashMap<String, Property>,
     rdf_type: RdfTerm,
 }
 
 impl Hierarchy {
     pub(crate) fn new<'a>(statements: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>) -> Self {
-        let mut sub_class: HashMap<String, Vec<String>> = HashMap::new();
-        let mut sub_property: HashMap<String, Vec<String>> = HashMap::new();
-        let mut inverses: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut terms: HashMap<&str, RdfTerm> = HashMap::new();
+        let mut term = |iri: &'a str| terms.entry(iri).or_insert_with(|| RdfTerm::iri(iri)).clone();
+        let mut classes: HashMap<String, Class> = HashMap::new();
+        let mut properties: HashMap<String, Property> = HashMap::new();
         for (s, p, o) in statements {
             if p == SUB_CLASS {
-                add_to(&mut sub_class, s, o);
+                classes.entry(s.to_string()).or_default().direct.push(term(o));
             } else if p == SUB_PROPERTY {
-                add_to(&mut sub_property, s, o);
+                properties.entry(s.to_string()).or_default().super_properties.push(term(o));
             } else if p == INVERSE {
-                inverses.entry(s.to_string()).or_default().insert(o.to_string());
-                inverses.entry(o.to_string()).or_default().insert(s.to_string());
+                properties.entry(s.to_string()).or_default().inverses.push(term(o));
+                properties.entry(o.to_string()).or_default().inverses.push(term(s));
             }
         }
-        let super_classes = closure(&sub_class);
-        let super_properties = closure(&sub_property);
-        let mut h = Hierarchy {
-            super_class_terms: super_classes
-                .iter()
-                .map(|(k, v)| (k.clone(), v.iter().map(|c| RdfTerm::iri(c)).collect()))
-                .collect(),
-            super_classes,
-            super_properties,
-            inverses,
-            entailed: HashMap::new(),
-            rdf_type: RdfTerm::iri(RDF_TYPE),
-        };
-        let mut known: HashSet<String> = HashSet::new();
-        for (k, v) in h.super_properties.iter().chain(h.inverses.iter()) {
-            known.insert(k.clone());
-            known.extend(v.iter().cloned());
-        }
-        let entailed = known.into_iter().map(|p| {
-            let e = h.compute_entailed(&p);
-            (p, e)
-        });
-        h.entailed = entailed.collect();
-        h
+        Hierarchy { classes, properties, rdf_type: RdfTerm::iri(RDF_TYPE) }
     }
 
     /// The hierarchy of the bundled ontologies alone (shared).
@@ -107,37 +103,52 @@ impl Hierarchy {
         Arc::new(Hierarchy::new(all))
     }
 
-    pub(crate) fn is_sub_class_of(&self, sub: &str, sup: &str) -> bool {
-        sub == sup || self.super_classes.get(sub).is_some_and(|s| s.contains(sup))
+    pub(crate) fn is_sub_class_of(&self, sub: &str, sup: &RdfTerm) -> bool {
+        sub == sup.value() || self.super_classes(sub).is_some_and(|s| s.contains(sup))
     }
 
     pub(crate) fn has_inverse(&self, property: &str) -> bool {
-        self.inverses.contains_key(property)
+        self.properties.get(property).is_some_and(|p| !p.inverses.is_empty())
     }
 
     /// Everything `a prop b` makes true: (q, false) for `a q b`, (q, true) for `b q a`; includes prop itself.
     pub(crate) fn entailed(&self, prop: &RdfTerm) -> Arc<[Entailment]> {
-        match self.entailed.get(prop.value()) {
-            Some(e) => e.clone(),
+        match self.properties.get(prop.value()) {
+            Some(p) => p.entailed.get_or_init(|| self.compute_entailed(prop)).clone(),
             None => Arc::from(vec![Entailment { property: prop.clone(), inverse: false }]),
         }
     }
 
-    fn compute_entailed(&self, prop: &str) -> Arc<[Entailment]> {
-        let mut seen: HashSet<(String, bool)> = HashSet::new();
+    fn super_classes(&self, class: &str) -> Option<&Terms> {
+        let stated = self.classes.get(class)?;
+        Some(stated.all.get_or_init(|| {
+            let mut all = Terms::default();
+            let mut todo: Vec<&RdfTerm> = stated.direct.iter().collect();
+            while let Some(next) = todo.pop() {
+                if next.value() != class
+                    && all.insert(next.clone())
+                    && let Some(more) = self.classes.get(next.value())
+                {
+                    todo.extend(&more.direct);
+                }
+            }
+            all
+        }))
+    }
+
+    fn compute_entailed(&self, prop: &RdfTerm) -> Arc<[Entailment]> {
+        let mut seen: HashSet<(RdfTerm, bool)> = HashSet::new();
         let mut result = Vec::new();
-        let mut todo = vec![(prop.to_string(), false)];
+        let mut todo = vec![(prop, false)];
         while let Some((p, inverse)) = todo.pop() {
             if !seen.insert((p.clone(), inverse)) {
                 continue;
             }
-            if let Some(sups) = self.super_properties.get(&p) {
-                todo.extend(sups.iter().map(|s| (s.clone(), inverse)));
+            if let Some(stated) = self.properties.get(p.value()) {
+                todo.extend(stated.super_properties.iter().map(|s| (s, inverse)));
+                todo.extend(stated.inverses.iter().map(|i| (i, !inverse)));
             }
-            if let Some(invs) = self.inverses.get(&p) {
-                todo.extend(invs.iter().map(|i| (i.clone(), !inverse)));
-            }
-            result.push(Entailment { property: RdfTerm::iri(&p), inverse });
+            result.push(Entailment { property: p.clone(), inverse });
         }
         Arc::from(result)
     }
@@ -166,7 +177,7 @@ impl Hierarchy {
         let mut result = vec![q.clone()];
         if q.predicate.value() == RDF_TYPE {
             if q.object.is_iri()
-                && let Some(sups) = self.super_class_terms.get(q.object.value())
+                && let Some(sups) = self.super_classes(q.object.value())
             {
                 for sup in sups {
                     result.push(RdfTriple::new(q.subject.clone(), self.rdf_type.clone(), sup.clone()));
@@ -208,7 +219,7 @@ impl Hierarchy {
             }
             return raw
                 .objects_iter(&c.subject, &c.predicate)
-                .any(|t| t.is_iri() && self.is_sub_class_of(t.value(), c.object.value()));
+                .any(|t| t.is_iri() && self.is_sub_class_of(t.value(), &c.object));
         }
         // the links the document states between the two elements (usually one or two), in either direction
         let p = c.predicate.value();
@@ -259,29 +270,4 @@ fn schema_statements() -> impl Iterator<Item = (&'static str, &'static str, &'st
         .map(|&(a, b)| (a, SUB_CLASS, b))
         .chain(schema::SUB_PROPERTY_OF.iter().map(|&(a, b)| (a, SUB_PROPERTY, b)))
         .chain(schema::INVERSE_OF.iter().map(|&(a, b)| (a, INVERSE, b)))
-}
-
-fn add_to(map: &mut HashMap<String, Vec<String>>, k: &str, v: &str) {
-    let list = map.entry(k.to_string()).or_default();
-    if !list.iter().any(|x| x == v) {
-        list.push(v.to_string());
-    }
-}
-
-fn closure(direct: &HashMap<String, Vec<String>>) -> HashMap<String, HashSet<String>> {
-    let mut result = HashMap::new();
-    for (start, firsts) in direct {
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut todo: Vec<&String> = firsts.iter().collect();
-        while let Some(next) = todo.pop() {
-            if next == start || !seen.insert(next.clone()) {
-                continue;
-            }
-            if let Some(more) = direct.get(next) {
-                todo.extend(more.iter());
-            }
-        }
-        result.insert(start.clone(), seen);
-    }
-    result
 }

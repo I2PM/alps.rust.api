@@ -1,16 +1,17 @@
 //! Reading the four RDF formats with the oxigraph parsers (oxttl, oxrdfxml, oxjsonld). The parsed statements are
 //! copied into the library's own terms, so nothing depends on the parsers' types afterwards.
 
-use oxjsonld::JsonLdParser;
+use oxjsonld::{JsonLdParser, JsonLdRemoteDocument};
 use oxrdf::{NamedOrBlankNode, Term};
 use oxrdfxml::RdfXmlParser;
 use oxttl::{NTriplesParser, TurtleParser};
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
 use crate::internal::iri_repair;
 use crate::internal::literal_check::is_valid;
-use crate::internal::text::{is_js_whitespace, line_of_offset, without_bom};
+use crate::internal::text::{LineCounter, is_js_whitespace, without_bom};
 use crate::internal::{turtle_scan, xml_literal};
 use crate::issues::RdfFormat;
 use crate::term::{RdfTerm, RdfTriple};
@@ -70,6 +71,7 @@ pub(crate) fn parse(text: &str, format: RdfFormat, base_iri: &str) -> Result<Par
             convert.written_tags = written_language_tags(text);
             let parser = RdfXmlParser::new().lenient().with_base_iri(base_iri).map_err(|e| e.to_string())?;
             let mut it = parser.for_slice(text.as_bytes());
+            let mut lines = LineCounter::new(text);
             while let Some(t) = it.next() {
                 let t = t.map_err(|e| e.to_string())?;
                 let mut q = convert.triple(t.subject, t.predicate.as_str(), t.object);
@@ -84,28 +86,64 @@ pub(crate) fn parse(text: &str, format: RdfFormat, base_iri: &str) -> Result<Par
                     }
                     // the reference names the line where the element of the (first) invalid literal ends
                     if !is_valid(&q.object) && !literal_lines.contains_key(q.object.value()) {
-                        let line = line_of_offset(text, it.buffer_position() as usize);
+                        let line = lines.line_of(it.buffer_position() as usize);
                         literal_lines.insert(q.object.value().to_string(), line);
                     }
                 }
                 triples.push(q);
             }
         }
-        RdfFormat::JsonLd => {
-            let parser = JsonLdParser::new().lenient().with_base_iri(base_iri).map_err(|e| e.to_string())?;
-            for q in parser.for_slice(text.as_bytes()) {
-                let q = q.map_err(|e| e.to_string())?;
-                // the reference reads the default graph only, and leaves out values with tags that are not
-                // well-formed
-                let ill_formed =
-                    matches!(&q.object, Term::Literal(l) if l.language().is_some_and(|t| !is_well_formed_language(t)));
-                if q.graph_name.is_default_graph() && !ill_formed {
-                    triples.push(convert.triple(q.subject, q.predicate.as_str(), q.object));
-                }
-            }
-        }
+        RdfFormat::JsonLd => triples = on_json_ld_stack(|| parse_json_ld(text, base_iri))?,
     }
     Ok(Parsed { triples, literal_lines })
+}
+
+/// The stack the JSON-LD parser gets: it reads nested nodes recursively, and in a debug build 60 of them (the limit, see
+/// [`limits`](crate::internal::limits)) need up to 4 MB, more than Windows gives a thread.
+const JSON_LD_STACK_SIZE: usize = 16 * 1024 * 1024;
+
+/// Runs `parse` on a thread with a stack of its own, or on this one where threads cannot be started.
+fn on_json_ld_stack<T: Send>(parse: impl Fn() -> T + Sync) -> T {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().name("JSON-LD".to_string()).stack_size(JSON_LD_STACK_SIZE);
+        match thread.spawn_scoped(scope, &parse) {
+            Ok(worker) => worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            Err(_) => parse(),
+        }
+    })
+}
+
+fn parse_json_ld(text: &str, base_iri: &str) -> Result<Vec<RdfTriple>, String> {
+    // contexts a document only refers to are never loaded: that would make this computer contact any address the
+    // document names
+    let refused: Arc<OnceLock<String>> = Arc::default();
+    let noted = refused.clone();
+    let parser = JsonLdParser::new()
+        .lenient()
+        .with_base_iri(base_iri)
+        .map_err(|e| e.to_string())?
+        .for_slice(text.as_bytes())
+        .with_load_document_callback(move |address, _| {
+            let _ = noted.set(address.to_string());
+            Err::<JsonLdRemoteDocument, _>("external contexts are never loaded".into())
+        });
+    let mut triples = Vec::new();
+    let mut convert = Converter::default();
+    for q in parser {
+        let q = q.map_err(|e| match refused.get() {
+            Some(address) => {
+                format!("it refers to the external context <{address}>, and external contexts are never loaded")
+            }
+            None => e.to_string(),
+        })?;
+        // the reference reads the default graph only, and leaves out values with tags that are not well-formed
+        let ill_formed =
+            matches!(&q.object, Term::Literal(l) if l.language().is_some_and(|t| !is_well_formed_language(t)));
+        if q.graph_name.is_default_graph() && !ill_formed {
+            triples.push(convert.triple(q.subject, q.predicate.as_str(), q.object));
+        }
+    }
+    Ok(triples)
 }
 
 const RDF_XML_LITERAL: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral";

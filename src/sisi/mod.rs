@@ -47,8 +47,13 @@ pub use results::{
 /// The target of SiSi's log messages.
 pub const LOG_TARGET: &str = "alps_api::sisi";
 
-/// The stack of the thread a simulation runs on: path trees are built recursively and can be deep.
+/// The stack of the thread a simulation runs on: path trees are built recursively and can be deep. With
+/// [`STACK_PER_SUBJECT`] in addition; only what is used needs memory.
 const STACK_SIZE: usize = if cfg!(target_pointer_width = "64") { 256 * 1024 * 1024 } else { 64 * 1024 * 1024 };
+
+/// More stack for each subject: subjects can depend on each other in a row (one extends the next, or sends to it), which
+/// is followed recursively.
+const STACK_PER_SUBJECT: usize = 16 * 1024;
 
 /// Runs SiSi on a process model of a document with the add-in's default settings ([`SiSiSettings::defaults`]).
 pub fn run(model: &ProcessModel) -> SimulationResult {
@@ -81,7 +86,7 @@ fn logged(model: &ProcessSnapshot, settings: &SiSiSettings, labels: HashMap<Stri
     let result = std::thread::scope(|scope| {
         let worker = std::thread::Builder::new()
             .name("SiSi".to_string())
-            .stack_size(STACK_SIZE)
+            .stack_size(STACK_SIZE.saturating_add(model.subjects().len().saturating_mul(STACK_PER_SUBJECT)))
             .spawn_scoped(scope, move || engine::Simulation::new(model, settings, labels).run())
             .expect("a thread for SiSi");
         match worker.join() {

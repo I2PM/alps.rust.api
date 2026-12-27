@@ -422,7 +422,7 @@ fn redirects_are_followed_only_without_login() -> Result<()> {
     assert!(doc.has_unsaved_changes());
     // Not forever
     server.state().requests.clear();
-    let e = io_error(PassDocument::open(&format!("{}{}/m", server.base, "/moved".repeat(9)))).to_string();
+    let e = io_error(PassDocument::open(format!("{}{}/m", server.base, "/moved".repeat(9)))).to_string();
     assert!(e.contains("another address"), "{e}");
     assert_eq!(server.state().requests.len(), 6);
     Ok(())
@@ -442,7 +442,7 @@ fn server_errors_are_explained() -> Result<()> {
     doc.save_back()?;
     assert!(!doc.has_unsaved_changes());
     server.state().plain_files.insert("/page".into(), "<html><body>Welcome</body></html>".into());
-    assert!(PassDocument::open(&format!("{}/page", server.base)).is_err());
+    assert!(PassDocument::open(format!("{}/page", server.base)).is_err());
     server.stop();
     let off = io_error(server.open()).to_string();
     assert!(off.starts_with("No answer from "), "{off}");
@@ -457,7 +457,7 @@ fn reads_model_files_from_any_server() -> Result<()> {
     for name in ["/a/model.ttl", "/a/model.owl", "/a/model.nt", "/a/model.jsonld"] {
         let text = doc.serialize(RdfFormat::from_file_name(name).unwrap(), Links::BothDirections)?;
         server.state().plain_files.insert(format!("{name}?raw=1"), text);
-        let read = PassDocument::open(&format!("{}{name}?raw=1", server.base))?;
+        let read = PassDocument::open(format!("{}{name}?raw=1", server.base))?;
         assert_eq!(read.content_hash()?, doc.content_hash()?, "{name}");
     }
     assert_eq!(HttpLocation::at("https://example.org/model.owl")?.format()?, RdfFormat::RdfXml);
@@ -488,7 +488,7 @@ fn finds_local_servers_by_name() -> Result<()> {
             stream.write_all(&response(404, &["Connection: close"], "")).unwrap();
             let _ = stream.read_to_end(&mut Vec::new());
         });
-        assert!(is_not_found(PassDocument::open(&format!("http://localhost:{port}/m.ttl"))), "{ip}");
+        assert!(is_not_found(PassDocument::open(format!("http://localhost:{port}/m.ttl"))), "{ip}");
     }
     Ok(())
 }
@@ -500,5 +500,10 @@ fn a_model_without_canonical_form_has_a_revision() -> Result<()> {
     server.state().plain_files.insert("/m.nt".into(), shared.into());
     let location = HttpLocation::at(&format!("{}/m.nt", server.base))?;
     assert!(location.read()?.revision.starts_with("bytes:"));
+    // nor does one that cannot be read: opening it gives the parser's reason
+    server.state().plain_files.insert("/broken.nt".into(), "<urn:a> <urn:p> .\n".into());
+    let broken = HttpLocation::at(&format!("{}/broken.nt", server.base))?;
+    assert!(broken.read()?.revision.starts_with("bytes:"));
+    assert!(open(broken).is_err_and(|e| e.is_unreadable()));
     Ok(())
 }

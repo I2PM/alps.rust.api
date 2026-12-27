@@ -301,13 +301,13 @@ impl Session<'_> {
         })?;
         // Only a strong ETag identifies the exact state (RFC 9110, If-Match).
         let etag = answer.headers.get(ETAG).filter(|e| e.as_bytes().starts_with(b"\"")).cloned();
-        let revision = self.revision(&answer.body, format)?;
+        let revision = self.revision(&answer.body, format);
         Ok((StoredModel { content: answer.body, format, base_iri: self.address.base_iri(), revision }, etag))
     }
 
     fn write(&self, content: &[u8], format: RdfFormat, expected_revision: Option<&str>) -> Result<String> {
         let concurrent_change = || Error::ConcurrentChange { location: self.address.text.clone() };
-        let written = self.revision(content, format)?; // first: nothing may fail once the model is stored
+        let written = self.revision(content, format); // first: nothing may fail once the model is stored
         let mut etag = None;
         if let Some(expected) = expected_revision {
             let (current, current_etag) = match self.get() {
@@ -349,13 +349,13 @@ impl Session<'_> {
         }
     }
 
-    /// The content hash; for a model that has none (see [`PassDocument::content_hash`]) the hash of the bytes.
-    fn revision(&self, content: &[u8], format: RdfFormat) -> Result<String> {
+    /// The content hash; the hash of the bytes for a model that has none (see [`PassDocument::content_hash`]), and for
+    /// one that cannot be read: reading it then reports why.
+    fn revision(&self, content: &[u8], format: RdfFormat) -> String {
         let options = ParseOptions::new().format(format).base_iri(self.address.base_iri()).name(&self.address.text);
-        match PassDocument::parse_quietly(content, &options)?.content_hash() {
-            Err(Error::Unwritable { .. }) => Ok(format!("bytes:{}", sha256::hex_of_bytes(content))),
-            other => other,
-        }
+        PassDocument::parse_quietly(content, &options)
+            .and_then(|doc| doc.content_hash())
+            .unwrap_or_else(|_| format!("bytes:{}", sha256::hex_of_bytes(content)))
     }
 
     /// Follows redirects only without credentials, and never from https to http; an answer that points further is

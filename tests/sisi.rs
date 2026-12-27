@@ -75,7 +75,8 @@ fn adds_up_a_sequence_of_states_and_reports_it() {
     assert_eq!(SiSiSettings::model_check().max_recursion_depth, 2);
     assert_eq!(
         SiSiSettings::defaults().to_string(),
-        "SiSiSettings[maxRecursionDepth=3, sigmasForMinMax=6.0, useAbsoluteMinMax=true, warningLevelForPathChances=0.9]"
+        "SiSiSettings[maxRecursionDepth=3, sigmasForMinMax=6.0, useAbsoluteMinMax=true, \
+         warningLevelForPathChances=0.9, maxPathSteps=200000]"
     );
 }
 
@@ -87,10 +88,8 @@ fn writes_sections_and_severities_as_constants() {
     assert_eq!("ADDITIONAL".parse::<Section>().expect("a section"), Section::Additional);
 }
 
-#[test]
-fn simulates_a_long_behavior_without_running_out_of_stack() {
-    // a chain of 3000 states: the path tree is 3000 nodes deep, more than a default stack holds
-    let n = 3000;
+/// A model with a behavior of `n` states in a row, of a minute each.
+fn chain_of_states(n: usize) -> PassDocument {
     let mut ttl = SISI_TTL[..SISI_TTL.find("<http://example.org/m#B> a ").expect("B")].to_string();
     ttl.push_str("<http://example.org/m#B> a pass:SubjectBaseBehavior .\n");
     for i in 0..n {
@@ -108,14 +107,145 @@ fn simulates_a_long_behavior_without_running_out_of_stack() {
             ));
         }
     }
-    let doc = turtle(&ttl);
-    let result = sisi::run(&doc.process_models()[0]);
+    turtle(&ttl)
+}
+
+#[test]
+fn simulates_a_long_behavior_without_running_out_of_stack() {
+    // the longest path SiSi follows: the path tree is 500 nodes deep, more than a default stack holds
+    let n = 500;
+    let result = sisi::run(&chain_of_states(n).process_models()[0]);
     let s = result.subject("S").expect("S");
     assert!(s.simulated());
     assert_eq!(s.path_tree_size(), n + 1); // with the terminal node
     assert_eq!(s.path_tree_depth(), n);
     assert!((s.active_duration().mean_nanos() as f64 - n as f64 * 60e9).abs() <= 1000.0); // up to rounding of the sum
     assert_eq!(s.sum_of_end_state_chances(), 1.0);
+
+    let result = sisi::run(&chain_of_states(n + 1).process_models()[0]);
+    assert!(!result.subject("S").expect("S").simulated());
+    let error = result.findings().iter().find(|f| f.severity() == SisiSeverity::Error).expect("an error");
+    assert!(error.message().starts_with("The behavior of S is not simulated: a path has more than 500 steps."));
+}
+
+#[test]
+fn too_many_paths_are_reported_instead_of_using_up_the_memory() -> Result<()> {
+    let doc = PassDocument::create("http://example.org/i");
+    let sbd = doc
+        .create_process_model("M")?
+        .create_subject("Clerk", SubjectKind::FullySpecified)?
+        .create_base_behavior("SBD")?;
+    let mut previous = sbd.create_state("S0", StateKind::Do)?;
+    for i in 1..=40 {
+        let next = sbd.create_state(&format!("S{i}"), StateKind::Do)?;
+        sbd.create_transition(&format!("T{i}a"), &previous, &next, None)?;
+        sbd.create_transition(&format!("T{i}b"), &previous, &next, None)?;
+        previous = next;
+    }
+    previous.set_end_state(true)?;
+
+    let result = sisi::run(&doc.process_models()[0]);
+    assert!(!result.subject("Clerk").expect("Clerk").simulated());
+    let expected = "The behavior of Clerk is not simulated: the paths of the model have more than 200000 steps";
+    assert!(
+        result.findings().iter().any(|f| f.severity() == SisiSeverity::Error && f.message().starts_with(expected)),
+        "{}",
+        result.report()
+    );
+    assert!(!result.findings().iter().any(|f| f.message().contains("not in a valid path")), "{}", result.report());
+    Ok(())
+}
+
+#[test]
+fn the_limit_of_path_steps_can_be_changed() {
+    let doc = chain_of_states(3);
+    let simulated = |steps| {
+        let settings = SiSiSettings::defaults().with_max_path_steps(steps);
+        sisi::run_with(&doc.process_models()[0], &settings).subject("S").expect("S").simulated()
+    };
+    assert!(!simulated(2));
+    assert!(simulated(3));
+}
+
+/// A behavior of a subject that sends and receives messages in this order: (kind, partner, message).
+fn exchange(subject: &Subject, steps: &[(StateKind, &Subject, &MessageSpecification)]) -> Result<()> {
+    let name = subject.id().expect("an ID");
+    let sbd = subject.create_base_behavior(&format!("SBD_{name}"))?;
+    let end = sbd.create_state(&format!("{name}_end"), StateKind::Do)?;
+    end.set_end_state(true)?;
+    let mut next = end;
+    for (i, (kind, partner, message)) in steps.iter().enumerate().rev() {
+        let state = sbd.create_state(&format!("{name}_{i}"), *kind)?;
+        sbd.create_transition(&format!("{name}_t{i}"), &state, &next, None)?
+            .set_message(Some(partner), Some(message))?;
+        next = state;
+    }
+    next.set_initial_state(true)
+}
+
+#[test]
+fn subjects_extending_each_other_do_not_run_out_of_stack() -> Result<()> {
+    let doc = PassDocument::create("http://example.org/i");
+    let model = doc.create_process_model("M")?;
+    let asking = model.create_subject("Asking", SubjectKind::FullySpecified)?;
+    let (question, answer) = (model.create_message_specification("Q")?, model.create_message_specification("A")?);
+    let n = 300;
+    let mut subjects = vec![model.create_subject("S0", SubjectKind::Extension)?];
+    for i in 1..n {
+        let s = model.create_subject(&format!("S{i}"), SubjectKind::Extension)?;
+        s.set_extended_subject(Some(&subjects[i - 1]))?;
+        subjects.push(s);
+    }
+    exchange(&asking, &[(StateKind::Send, &subjects[0], &question), (StateKind::Receive, &subjects[0], &answer)])?;
+    let unanswered = |result: &sisi::SimulationResult| {
+        result.findings().iter().any(|f| f.message().contains("could not get a response from: S0"))
+    };
+    assert!(unanswered(&sisi::run(&model)));
+    subjects[0].set_extended_subject(Some(&subjects[n - 1]))?; // and now in a circle
+    assert!(unanswered(&sisi::run(&model)));
+
+    // the last one answers
+    exchange(&subjects[n - 1], &[(StateKind::Receive, &asking, &question), (StateKind::Send, &asking, &answer)])?;
+    assert!(!unanswered(&sisi::run(&model)));
+    Ok(())
+}
+
+#[test]
+fn a_long_chain_of_first_messages_does_not_run_out_of_stack() -> Result<()> {
+    let doc = PassDocument::create("http://example.org/i");
+    let model = doc.create_process_model("M")?;
+    let n = 150;
+    let mut subjects = Vec::new();
+    let mut messages = Vec::new();
+    for i in 0..n {
+        subjects.push(model.create_subject(&format!("S{i}"), SubjectKind::FullySpecified)?);
+        messages.push(model.create_message_specification(&format!("M{i}"))?);
+    }
+    for i in 0..n {
+        let mut steps = Vec::new();
+        if i > 0 {
+            steps.push((StateKind::Receive, &subjects[i - 1], &messages[i]));
+        }
+        if i + 1 < n {
+            steps.push((StateKind::Send, &subjects[i + 1], &messages[i + 1]));
+        }
+        exchange(&subjects[i], &steps)?;
+    }
+    let result = sisi::run(&model);
+    assert!(result.subjects().iter().all(|s| s.simulated() && s.active_duration().known()), "{}", result.report());
+    Ok(())
+}
+
+#[test]
+fn a_deeply_nested_response_definition_is_reported() -> Result<()> {
+    let doc = PassDocument::create("http://example.org/i");
+    let model = doc.create_process_model("M")?;
+    let subject = model.create_subject("I", SubjectKind::Interface)?;
+    let definition = "<a>".repeat(200_000) + &"</a>".repeat(200_000);
+    subject.set_value(&format!("{ALPS}hasSimpleSimInterfaceSubjectResponseDefinition"), Some(&definition), None);
+    let result = sisi::run(&model);
+    assert!(result.findings().iter().any(|f| f.message().contains("nested more than 100 levels deep")));
+    Ok(())
 }
 
 #[test]

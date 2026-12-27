@@ -20,8 +20,9 @@ const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
 const RDFS_LABEL: &str = "http://www.w3.org/2000/01/rdf-schema#label";
 const OWL_NAMED_INDIVIDUAL: &str = "http://www.w3.org/2002/07/owl#NamedIndividual";
 
-/// Which view an element gets: the one registered for its most specific type.
+/// Which view an element gets: the one registered for its most specific type. Later versions may add views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ViewType {
     /// A [`ProcessModel`](crate::ProcessModel) (pass:PASSProcessModel).
     ProcessModel,
@@ -324,7 +325,7 @@ impl State {
             VIEW_TYPES.iter().copied().filter(|(class, _)| self.inferred.contains(node, &ty, &t(class))).collect();
         let mut view = ViewType::Element;
         for &(class, v) in &matching {
-            if !matching.iter().any(|&(o, _)| o != class && self.hierarchy.is_sub_class_of(o, class)) {
+            if !matching.iter().any(|&(o, _)| o != class && self.hierarchy.is_sub_class_of(o, &t(class))) {
                 view = v;
                 break;
             }

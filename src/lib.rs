@@ -9,7 +9,7 @@
 //! ```no_run
 //! use alps_api::{PassDocument, StateKind, LayerKind, SubjectKind};
 //! # fn main() -> alps_api::Result<()> {
-//! let doc = PassDocument::load("order-process.owl")?; // RDF/XML, JSON-LD, Turtle, N-Triples
+//! let doc = PassDocument::open("order-process.owl")?; // RDF/XML, JSON-LD, Turtle, N-Triples
 //! for m in doc.process_models() {
 //!     for s in m.subjects() {
 //!         println!("{} {:?}", s.label(), s.kind());
@@ -27,10 +27,13 @@
 //! let sbd = clerk.create_base_behavior("SBD_Clerk")?;
 //! let work = sbd.create_state("Work", StateKind::Do)?; // the first state becomes the initial state
 //! work.set_end_state(true)?;
-//! doc.save("out.owl")?;
+//! doc.save_back()?; // to the file it was opened from; doc.save("copy.ttl") writes another one
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! Three [tutorials](https://github.com/I2PM/alps.rust.api/blob/main/docs/GETTING_STARTED.md) introduce the library step
+//! by step.
 //!
 //! Documents and element views are cheap handles (clone them freely); documents are `Send` and `Sync`.
 //! [`PassDocument::validate`] checks a document against the rules of PASS and ALPS; [`ProcessModel::snapshot`]
@@ -134,6 +137,7 @@ mod internal {
     pub(crate) mod inference;
     pub(crate) mod iri_repair;
     pub(crate) mod json;
+    pub(crate) mod limits;
     pub(crate) mod literal_check;
     pub(crate) mod parsers;
     pub(crate) mod sha256;

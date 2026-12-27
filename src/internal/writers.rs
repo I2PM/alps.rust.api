@@ -1,7 +1,7 @@
 //! Writing the four RDF formats. The writers are the library's own, so that IRIs and literals are written exactly as
 //! the document holds them, and the output is the same on every run (subjects sorted by IRI).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::graph::PassGraph;
@@ -286,6 +286,10 @@ fn is_rdf_iri(iri: &str) -> bool {
     true
 }
 
+/// How many namespaces the root element declares; further ones are declared where they are used, because the parser
+/// refuses more than 128 in scope of one element.
+const MAX_ROOT_NAMESPACES: usize = 100;
+
 /// A plain RDF/XML serialization: one rdf:Description per subject, properties as elements.
 fn rdf_xml(triples: &[RdfTriple], prefixes: &[(String, String)], blanks: &mut BlankLabels) -> Result<String, String> {
     // as the reference: the IRIs of subjects and objects and the namespaces of properties are checked first, then
@@ -315,12 +319,14 @@ fn rdf_xml(triples: &[RdfTriple], prefixes: &[(String, String)], blanks: &mut Bl
     let mut namespaces: HashMap<String, String> = HashMap::new();
     namespaces.insert(RDF_NS.to_string(), "rdf".to_string());
     let mut order = vec![RDF_NS.to_string()];
+    let mut on_elements: HashSet<String> = HashSet::new();
     for (p, ns) in prefixes {
         if !p.is_empty() && !namespaces.contains_key(ns) {
             namespaces.insert(ns.clone(), p.clone());
             order.push(ns.clone());
         }
     }
+    // the qualified name of a property, and the declaration of its namespace if the root element does not have it
     let mut qname = |iri: &str| -> (String, String) {
         // split as the reference splits: the local name is an XML name
         let cut = jena_split(iri);
@@ -330,11 +336,17 @@ fn rdf_xml(triples: &[RdfTriple], prefixes: &[(String, String)], blanks: &mut Bl
             None => {
                 let p = format!("ns{}", namespaces.len());
                 namespaces.insert(ns.to_string(), p.clone());
-                order.push(ns.to_string());
+                if order.len() < MAX_ROOT_NAMESPACES {
+                    order.push(ns.to_string());
+                } else {
+                    on_elements.insert(ns.to_string());
+                }
                 p
             }
         };
-        (prefix, local.to_string())
+        let declaration =
+            if on_elements.contains(ns) { format!(" xmlns:{prefix}=\"{}\"", esc(ns)) } else { String::new() };
+        (format!("{prefix}:{local}"), declaration)
     };
     let mut body = String::new();
     for group in by_subject(triples) {
@@ -346,15 +358,14 @@ fn rdf_xml(triples: &[RdfTriple], prefixes: &[(String, String)], blanks: &mut Bl
         };
         let _ = writeln!(body, "  <rdf:Description {about}>");
         for q in group {
-            let (prefix, local) = qname(q.predicate.value());
-            let name = format!("{prefix}:{local}");
+            let (name, declaration) = qname(q.predicate.value());
             let o = &q.object;
             match o.kind() {
                 TermKind::Iri => {
-                    let _ = writeln!(body, "    <{name} rdf:resource=\"{}\"/>", esc(o.value()));
+                    let _ = writeln!(body, "    <{name}{declaration} rdf:resource=\"{}\"/>", esc(o.value()));
                 }
                 TermKind::BlankNode => {
-                    let _ = writeln!(body, "    <{name} rdf:nodeID=\"{}\"/>", esc(&blanks.label(o)));
+                    let _ = writeln!(body, "    <{name}{declaration} rdf:nodeID=\"{}\"/>", esc(&blanks.label(o)));
                 }
                 TermKind::Literal => {
                     let attrs = if !o.language().is_empty() {
@@ -364,7 +375,7 @@ fn rdf_xml(triples: &[RdfTriple], prefixes: &[(String, String)], blanks: &mut Bl
                     } else {
                         String::new()
                     };
-                    let _ = writeln!(body, "    <{name}{attrs}>{}</{name}>", esc(o.value()));
+                    let _ = writeln!(body, "    <{name}{declaration}{attrs}>{}</{name}>", esc(o.value()));
                 }
             }
         }

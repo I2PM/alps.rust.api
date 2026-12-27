@@ -78,8 +78,7 @@ impl ModelLocation for Memory {
 
     fn read(&self) -> Result<StoredModel> {
         let text = self.0.lock().unwrap().clone();
-        let (content, base_iri) = (text.clone().into_bytes(), "http://x/m".to_string());
-        Ok(StoredModel { content, format: RdfFormat::NTriples, base_iri, revision: text })
+        Ok(StoredModel::new(text.clone(), RdfFormat::NTriples, "http://x/m", text))
     }
 
     fn write(&self, content: &[u8], _: Option<&str>) -> Result<String> {

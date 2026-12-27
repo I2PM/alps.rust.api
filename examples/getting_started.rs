@@ -1,6 +1,6 @@
 //! The program of docs/GETTING_STARTED.md, complete. Run it with a folder for its files (default: the current folder):
 //! `cargo run --example getting_started -- [folder]`. The parts between the "// [name]" and "// [/name]" lines are
-//! shown in the tutorial; tests/getting_started.rs checks that they match, and that the output is the tutorial's.
+//! shown in the tutorial; tests/tutorials.rs checks that they match, and that the output is the tutorial's.
 
 use std::path::PathBuf;
 
@@ -59,7 +59,7 @@ fn main() -> alps_api::Result<()> {
     // [/save]
 
     // [read]
-    let loaded = PassDocument::load(folder.join("order-process.owl"))?;
+    let loaded = PassDocument::open(folder.join("order-process.owl"))?;
     for m in loaded.process_models() {
         for subject in m.subjects() {
             let start = if subject.is_start_subject() { " (start subject)" } else { "" };
@@ -109,7 +109,7 @@ fn main() -> alps_api::Result<()> {
     shop_sbd.create_transition("StockChecked", &check_stock, &send_delivery_state, None)?;
     let report = loaded.validate();
     println!("conforms: {}, issues: {}", report.conforms(), report.issues().len());
-    loaded.save(folder.join("order-process.owl"))?;
+    loaded.save_back()?; // to the file it was opened from
     // [/fix]
 
     // [snapshot]

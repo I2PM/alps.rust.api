@@ -2,6 +2,7 @@
 //! trimming, and the ordinal (UTF-16) string order of Java, C# and JavaScript.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 /// Whether a character is white space for JavaScript (`\s`, `String.prototype.trim`).
 pub(crate) fn is_js_whitespace(c: char) -> bool {
@@ -155,6 +156,89 @@ pub(crate) fn line_of_offset(text: &str, offset: usize) -> usize {
     text.as_bytes()[..offset.min(text.len())].iter().filter(|&&b| b == b'\n').count() + 1
 }
 
+/// The lines of offsets asked for in ascending order, in one pass over the text (counting from the start for each
+/// would be slow for a file with many of them).
+pub(crate) struct LineCounter<'a> {
+    text: &'a str,
+    offset: usize,
+    line: usize,
+}
+
+impl<'a> LineCounter<'a> {
+    pub(crate) fn new(text: &'a str) -> Self {
+        LineCounter { text, offset: 0, line: 1 }
+    }
+
+    /// The 1-based line of a byte offset, as [`line_of_offset`].
+    pub(crate) fn line_of(&mut self, offset: usize) -> usize {
+        let offset = offset.min(self.text.len());
+        if offset < self.offset {
+            (self.offset, self.line) = (0, 1);
+        }
+        self.line += self.text.as_bytes()[self.offset..offset].iter().filter(|&&b| b == b'\n').count();
+        self.offset = offset;
+        self.line
+    }
+}
+
+/// The 1-based line of the first occurrence of each value in the text; 0 for one that does not occur (or is empty).
+/// Searching for each by itself would be slow for a file with many of them, so values of the same length are looked
+/// for together, by a hash that rolls over the text.
+pub(crate) fn lines_of_first(text: &str, values: &[&str]) -> Vec<usize> {
+    const BASE: u64 = 0x9E37_79B9_7F4A_7C15;
+    let b = text.as_bytes();
+    let hash = |part: &[u8]| part.iter().fold(0u64, |h, &c| h.wrapping_mul(BASE).wrapping_add(u64::from(c) + 1));
+    let mut by_length: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, value) in values.iter().enumerate() {
+        if !value.is_empty() && value.len() <= b.len() {
+            by_length.entry(value.len()).or_default().push(i);
+        }
+    }
+    let mut found: Vec<(usize, usize)> = Vec::new(); // offset, index of the value
+    for (length, group) in by_length {
+        if group.len() <= 8 {
+            found.extend(group.into_iter().filter_map(|i| Some((text.find(values[i])?, i))));
+            continue;
+        }
+        let mut wanted: HashMap<u64, Vec<usize>> = HashMap::new();
+        for i in group {
+            wanted.entry(hash(values[i].as_bytes())).or_default().push(i);
+        }
+        let first = (1..length).fold(1u64, |p, _| p.wrapping_mul(BASE)); // the weight of the character that leaves
+        let mut rolling = hash(&b[..length]);
+        let mut at = 0;
+        while !wanted.is_empty() {
+            if let Some(candidates) = wanted.get_mut(&rolling) {
+                candidates.retain(|&i| {
+                    let here = values[i].as_bytes() == &b[at..at + length];
+                    if here {
+                        found.push((at, i));
+                    }
+                    !here
+                });
+                if candidates.is_empty() {
+                    wanted.remove(&rolling);
+                }
+            }
+            if at + length == b.len() {
+                break;
+            }
+            rolling = rolling
+                .wrapping_sub((u64::from(b[at]) + 1).wrapping_mul(first))
+                .wrapping_mul(BASE)
+                .wrapping_add(u64::from(b[at + length]) + 1);
+            at += 1;
+        }
+    }
+    found.sort_unstable();
+    let mut counter = LineCounter::new(text);
+    let mut lines = vec![0; values.len()];
+    for (offset, i) in found {
+        lines[i] = counter.line_of(offset);
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,6 +251,20 @@ mod tests {
         assert_eq!(cmp_ordinal("\u{E000}", "\u{10000}"), Ordering::Greater);
         assert_eq!(cmp_ordinal("é", "z"), Ordering::Greater);
         assert_eq!(cmp_ordinal("same", "same"), Ordering::Equal);
+    }
+
+    #[test]
+    fn finds_the_first_line_of_many_values_at_once() {
+        let text: String = (0..200).map(|i| format!("ä{}\n{i} ü", i % 70)).collect();
+        let owned: Vec<String> = (0..250).flat_map(|i| [format!("ä{i}"), format!("{i} ü"), format!("\n{i}")]).collect();
+        let mut values: Vec<&str> = owned.iter().map(String::as_str).collect();
+        values.extend(["", "ä1", "ü"]);
+        let expected: Vec<usize> = values
+            .iter()
+            .map(|v| if v.is_empty() { 0 } else { text.find(v).map_or(0, |at| line_of_offset(&text, at)) })
+            .collect();
+        assert_eq!(lines_of_first(&text, &values), expected);
+        assert_eq!(lines_of_first("", &["a"]), [0]);
     }
 
     #[test]

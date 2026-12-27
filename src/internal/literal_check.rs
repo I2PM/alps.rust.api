@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use crate::internal::text::{cmp_ordinal, line_of_offset};
+use crate::internal::text::{cmp_ordinal, lines_of_first};
 use crate::issues::{LoadIssue, LoadIssueKind};
 use crate::term::{RDF_LANG_STRING, RdfTerm, RdfTriple, XSD_STRING};
 
@@ -405,12 +405,17 @@ pub(crate) fn check(
             }
         }
     }
+    // a search only for the values without a line from the parser
+    let searched: Vec<&str> =
+        entries.iter().map(|f| f.value.as_str()).filter(|v| !literal_lines.contains_key(*v)).collect();
+    let searched: HashMap<String, usize> =
+        searched.iter().map(ToString::to_string).zip(lines_of_first(source_text.unwrap_or(""), &searched)).collect();
     let mut issues: Vec<(usize, LoadIssue)> = entries
         .into_iter()
         .enumerate()
         .map(|(i, f)| {
             let detail = format!("for {} in {} of {}", short_name(&f.datatype), f.property, f.element);
-            let line = literal_lines.get(&f.value).copied().unwrap_or_else(|| line_of(source_text, &f.value));
+            let line = literal_lines.get(&f.value).or_else(|| searched.get(&f.value)).copied().unwrap_or(0);
             (i, LoadIssue::new(LoadIssueKind::LiteralInvalid, line, f.value, String::new(), f.count, detail))
         })
         .collect();
@@ -434,13 +439,6 @@ fn short_name(datatype: &str) -> String {
 /// The property's local name as Jena gives it (`Property.getLocalName`).
 fn local_name(iri: &str) -> &str {
     crate::internal::text::jena_local_name(iri)
-}
-
-fn line_of(text: Option<&str>, value: &str) -> usize {
-    match text {
-        Some(t) if !t.is_empty() && !value.is_empty() => t.find(value).map_or(0, |at| line_of_offset(t, at)),
-        _ => 0,
-    }
 }
 
 #[cfg(test)]

@@ -6,7 +6,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::generated::charsets;
 use crate::internal::json::{self, Json};
-use crate::internal::text::{is_js_whitespace, json_quote, line_of_offset};
+use crate::internal::limits;
+use crate::internal::text::{LineCounter, is_js_whitespace, json_quote, lines_of_first};
 use crate::issues::{LoadIssue, LoadIssueKind};
 
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
@@ -144,9 +145,7 @@ pub(crate) fn encode(iri: &str) -> String {
     let mut iter = iri.char_indices().peekable();
     while let Some((i, c)) = iter.next() {
         if c == '&'
-            && let Some(semi) = iri[i..].find(';').map(|k| k + i)
-            && semi > i
-            && is_reference(&iri[i + 1..semi])
+            && let Some(semi) = reference_end(bytes, i)
         {
             out.push_str(&iri[i..=semi]); // &entity; or &#123;
             while iter.peek().is_some_and(|&(j, _)| j <= semi) {
@@ -170,10 +169,11 @@ pub(crate) fn encode(iri: &str) -> String {
     out
 }
 
-/// `^#?[\w.:-]+$`
-fn is_reference(s: &str) -> bool {
-    let s = s.strip_prefix('#').unwrap_or(s);
-    !s.is_empty() && s.bytes().all(is_qname)
+/// Where the `;` of a reference (`&#?[\w.:-]+;`) that starts at `amp` is, if there is one.
+fn reference_end(b: &[u8], amp: usize) -> Option<usize> {
+    let name = amp + if b.get(amp + 1) == Some(&b'#') { 2 } else { 1 };
+    let n = run(b, name, is_qname);
+    (n > 0 && b.get(name + n) == Some(&b';')).then_some(name + n)
 }
 
 fn ipv6_host_range(iri: &str) -> (usize, usize) {
@@ -232,54 +232,6 @@ fn rdf_prefixes(text: &str) -> BTreeSet<String> {
     prefixes
 }
 
-/// The value spans of `<!ENTITY name "value">` definitions (`<!ENTITY\s+([\w.-]+)\s+(["'])(.*?)\2\s*>`): name,
-/// value start, value end, match start, match end.
-fn entity_definitions(text: &str) -> Vec<(String, usize, usize, usize, usize)> {
-    let b = text.as_bytes();
-    let mut result = Vec::new();
-    let mut from = 0;
-    while let Some(k) = text[from..].find("<!ENTITY") {
-        let start = from + k;
-        from = start + 1;
-        let mut i = start + 8;
-        let w = ws_len(text, i);
-        if w == 0 {
-            continue;
-        }
-        i += w;
-        let n = run(b, i, is_name);
-        if n == 0 {
-            continue;
-        }
-        let name = text[i..i + n].to_string();
-        i += n;
-        let w = ws_len(text, i);
-        if w == 0 {
-            continue;
-        }
-        i += w;
-        let Some(&q) = b.get(i).filter(|&&q| q == b'"' || q == b'\'') else { continue };
-        let value_start = i + 1;
-        // the lazy value ends at the first quote that is followed by optional white space and '>'
-        let mut j = value_start;
-        let mut end = None;
-        while let Some(k) = b[j..].iter().position(|&x| x == q) {
-            let close = j + k;
-            let after = close + 1 + ws_len(text, close + 1);
-            if b.get(after) == Some(&b'>') {
-                end = Some((close, after + 1));
-                break;
-            }
-            j = close + 1;
-        }
-        if let Some((close, match_end)) = end {
-            result.push((name, value_start, close, start, match_end));
-            from = match_end;
-        }
-    }
-    result
-}
-
 /// The value spans of the IRI attributes: `(?<=\s)(names)\s*=\s*(["'])(.*?)\2`.
 fn attribute_values(text: &str, prefixes: &BTreeSet<String>) -> Vec<(usize, usize)> {
     let b = text.as_bytes();
@@ -336,18 +288,22 @@ fn is_iri_attribute(name: &str, prefixes: &BTreeSet<String>) -> bool {
 
 /// Scans RDF/XML text for invalid IRIs in rdf:about, rdf:resource, rdf:ID, rdf:datatype (for every prefix bound to
 /// the RDF namespace), xml:base, namespace declarations and `<!ENTITY>` definitions. With repair the result holds the
-/// repaired text and IriRepaired issues; without, the text is unchanged and the issues are IriInvalid.
-pub(crate) fn scan_rdf_xml(text: &str, repair: bool) -> ScanResult {
+/// repaired text and IriRepaired issues; without, the text is unchanged and the issues are IriInvalid. An error for a
+/// DTD that does not end.
+pub(crate) fn scan_rdf_xml(text: &str, repair: bool) -> Result<ScanResult, String> {
     let prefixes = rdf_prefixes(text);
     let mut spans: Vec<(usize, usize, bool)> =
         attribute_values(text, &prefixes).into_iter().map(|(s, e)| (s, e, false)).collect();
-    spans.extend(entity_definitions(text).into_iter().map(|(_, s, e, _, _)| (s, e, true)));
+    if let Some(dtd) = limits::doctype(text)? {
+        spans.extend(limits::entity_definitions(text, dtd).into_iter().map(|d| (d.value.start, d.value.end, true)));
+    }
     spans.sort_by_key(|s| s.0); // stable, as JavaScript's Array.sort
 
     let mut found: HashMap<String, (usize, String, usize)> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
     let mut out = String::with_capacity(text.len() + 64);
     let mut pos = 0;
+    let mut lines = LineCounter::new(text);
     for (start, end, in_entity) in spans {
         if start < pos {
             continue; // overlapping match (cannot normally happen)
@@ -358,7 +314,7 @@ pub(crate) fn scan_rdf_xml(text: &str, repair: bool) -> ScanResult {
         if fixed != value {
             let entry = found.entry(value.to_string()).or_insert_with(|| {
                 order.push(value.to_string());
-                (line_of_offset(text, start), fixed.clone(), 0)
+                (lines.line_of(start), fixed.clone(), 0)
             });
             entry.2 += 1;
             // In a DTD entity value '%' starts a parameter entity reference; write it as a character reference.
@@ -378,7 +334,7 @@ pub(crate) fn scan_rdf_xml(text: &str, repair: bool) -> ScanResult {
             LoadIssue::new(kind, line, o, repaired, count, String::new())
         })
         .collect();
-    ScanResult { text: if repair { out } else { text.to_string() }, issues }
+    Ok(ScanResult { text: if repair { out } else { text.to_string() }, issues })
 }
 
 /// Writes `rdf:ID="x"` as `rdf:about="#x"` where x is not an XML name (after a repair, e.g. `local%20id`): the RDF/XML
@@ -420,103 +376,6 @@ fn is_nc_name(s: &str) -> bool {
         && chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '\u{B7}'))
 }
 
-/// `&([\w.-]+);` references replaced by `f(name)` (or kept when it gives `None`).
-fn replace_references(s: &str, f: &dyn Fn(&str) -> Option<String>) -> String {
-    let b = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
-    let mut pos = 0;
-    let mut i = 0;
-    while let Some(k) = s[i..].find('&') {
-        let amp = i + k;
-        let n = run(b, amp + 1, is_name);
-        if n > 0 && b.get(amp + 1 + n) == Some(&b';') {
-            let name = &s[amp + 1..amp + 1 + n];
-            if let Some(v) = f(name) {
-                out.push_str(&s[pos..amp]);
-                out.push_str(&v);
-                pos = amp + n + 2;
-            }
-            i = amp + n + 2;
-        } else {
-            i = amp + 1;
-        }
-    }
-    out.push_str(&s[pos..]);
-    out
-}
-
-/// Replaces references to the document's own internal entities (`&sid;` after `<!ENTITY sid "...">`) by their
-/// values, so that parsing does not depend on how an XML parser handles a DTD (the character reference `&#37;` the
-/// IRI repair writes into entity values, for example). Predefined entities and character references outside entity
-/// values are left to the parser. The DTD becomes as many line breaks as it had, so line numbers stay the same.
-pub(crate) fn expand_internal_entities(text: &str) -> String {
-    let Some((doc_start, doc_end, inner_start, inner_end)) = doctype(text) else { return text.to_string() };
-    let inner = &text[inner_start..inner_end];
-    let mut entities: HashMap<String, String> = HashMap::new();
-    for (name, s, e, _, _) in entity_definitions(inner) {
-        entities.entry(name).or_insert_with(|| percent_references(&inner[s..e]));
-    }
-    if entities.is_empty() {
-        return text.to_string();
-    }
-    fn expand(s: &str, depth: usize, entities: &HashMap<String, String>) -> String {
-        if depth > 8 {
-            return s.to_string();
-        }
-        replace_references(s, &|name| entities.get(name).map(|v| expand(v, depth + 1, entities)))
-    }
-    let line_breaks = "\n".repeat(text[doc_start..doc_end].matches('\n').count());
-    let rest = replace_references(&text[doc_end..], &|name| entities.get(name).map(|v| expand(v, 0, &entities)));
-    format!("{}{}{}", &text[..doc_start], line_breaks, rest)
-}
-
-/// `&#37;` and `&#x25;` (any case) as '%'.
-fn percent_references(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while i < s.len() {
-        let rest = &s[i..];
-        if rest.len() >= 5 && rest.as_bytes()[..5].eq_ignore_ascii_case(b"&#37;") {
-            out.push('%');
-            i += 5;
-        } else if rest.len() >= 6 && rest.as_bytes()[..6].eq_ignore_ascii_case(b"&#x25;") {
-            out.push('%');
-            i += 6;
-        } else {
-            let c = rest.chars().next().unwrap_or(' ');
-            out.push(c);
-            i += c.len_utf8();
-        }
-    }
-    out
-}
-
-/// The first `<!DOCTYPE[^\[>]*\[(.*?)\]\s*>`: match start and end, inner start and end.
-fn doctype(text: &str) -> Option<(usize, usize, usize, usize)> {
-    let b = text.as_bytes();
-    let mut from = 0;
-    while let Some(k) = text[from..].find("<!DOCTYPE") {
-        let start = from + k;
-        from = start + 1;
-        let i = start + 9;
-        let n = b[i..].iter().take_while(|&&x| x != b'[' && x != b'>').count();
-        if b.get(i + n) != Some(&b'[') {
-            continue;
-        }
-        let inner_start = i + n + 1;
-        let mut j = inner_start;
-        while let Some(k) = b[j..].iter().position(|&x| x == b']') {
-            let close = j + k;
-            let after = close + 1 + ws_len(text, close + 1);
-            if b.get(after) == Some(&b'>') {
-                return Some((start, after + 1, inner_start, close));
-            }
-            j = close + 1;
-        }
-    }
-    None
-}
-
 // ---------------------------------------------------------------- JSON-LD
 
 const IRI_KEYWORDS: [&str; 4] = ["@id", "@type", "@base", "@vocab"];
@@ -534,11 +393,13 @@ pub(crate) fn scan_json_ld(text: &str, repair: bool) -> Result<ScanResult, Strin
     let mut found = Found { counts: HashMap::new(), order: Vec::new() };
     let repaired = walk(&root, false, &mut found);
     let kind = if repair { LoadIssueKind::IriRepaired } else { LoadIssueKind::IriInvalid };
+    let quoted: Vec<String> = found.order.iter().map(|original| json_quote(original)).collect();
+    let lines = lines_of_first(text, &quoted.iter().map(String::as_str).collect::<Vec<_>>());
     let issues: Vec<LoadIssue> = found
         .order
         .iter()
-        .map(|original| {
-            let line = text.find(&json_quote(original)).map_or(0, |at| line_of_offset(text, at));
+        .zip(lines)
+        .map(|(original, line)| {
             LoadIssue::new(kind, line, original.clone(), encode(original), found.counts[original], String::new())
         })
         .collect();
@@ -551,6 +412,7 @@ fn walk(element: &Json, in_context: bool, found: &mut Found) -> Json {
         Json::Array(items) => Json::Array(items.iter().map(|e| walk(e, in_context, found)).collect()),
         Json::Object(members) => {
             let mut copy: Vec<(String, Json)> = Vec::new();
+            let mut places: HashMap<String, usize> = HashMap::new();
             for (key, value) in members {
                 let new_value = if IRI_KEYWORDS.contains(&key.as_str()) {
                     repair_strings(value, found)
@@ -565,8 +427,9 @@ fn walk(element: &Json, in_context: bool, found: &mut Found) -> Json {
                 };
                 let new_key =
                     if key.starts_with('@') || !key.contains(':') { key.clone() } else { repair_string(key, found) };
-                match copy.iter_mut().find(|(k, _)| *k == new_key) {
-                    Some(existing) => {
+                match places.get(&new_key) {
+                    Some(&place) => {
+                        let existing = &mut copy[place];
                         // a repaired key now equals an existing one: merge the values
                         let mut merged = Vec::new();
                         for v in [std::mem::replace(&mut existing.1, Json::Null), new_value] {
@@ -577,7 +440,10 @@ fn walk(element: &Json, in_context: bool, found: &mut Found) -> Json {
                         }
                         existing.1 = Json::Array(merged);
                     }
-                    None => copy.push((new_key, new_value)),
+                    None => {
+                        places.insert(new_key.clone(), copy.len());
+                        copy.push((new_key, new_value));
+                    }
                 }
             }
             Json::Object(copy)
@@ -618,16 +484,17 @@ mod tests {
         assert_eq!(encode("http://x/a%zz%41&amp;&x"), "http://x/a%25zz%41&amp;&x");
         assert_eq!(encode("http://[::1]/a b"), "http://[::1]/a%20b");
         assert_eq!(encode("http://x/ä"), "http://x/ä");
+        assert_eq!(encode("ä&#228;ö& ü;&ü;&#;&;&a b;&"), "ä&#228;ö&%20ü;&ü;&#;&;&a%20b;&");
     }
 
     #[test]
     fn repairs_attributes_and_entities() {
         let xml = "<!DOCTYPE rdf:RDF [\n<!ENTITY sid \"http://x/S 1#\" >\n]>\n<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n<rdf:Description rdf:about=\"&sid;a b\"/></rdf:RDF>";
-        let scan = scan_rdf_xml(xml, true);
+        let scan = scan_rdf_xml(xml, true).unwrap();
         assert_eq!(scan.issues.len(), 2);
         assert_eq!(scan.issues[0].message(), "line 2: invalid IRI <http://x/S 1#> repaired to <http://x/S%201#>");
         assert_eq!(scan.issues[1].line(), 5);
-        let expanded = expand_internal_entities(&scan.text);
+        let expanded = limits::expand_entities(scan.text).unwrap();
         assert!(expanded.contains("rdf:about=\"http://x/S%201#a%20b\""), "{expanded}");
         assert_eq!(expanded.matches('\n').count(), xml.matches('\n').count());
     }

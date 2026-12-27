@@ -15,7 +15,8 @@ use crate::issues::RdfFormat;
 /// not depend on the kind of storage; [`location_of`] chooses it from a text, for example from a configuration file.
 ///
 /// The library brings files ([`FileLocation`]) and, with the cargo feature `http`, models on a server
-/// (`HttpLocation`). Other storages, such as a database, are added by implementing this trait: methods that read and write a whole model as bytes, with a revision that tells whether it has changed.
+/// (`HttpLocation`). Other storages, such as a database, are added by implementing this trait: methods that read and
+/// write a whole model as bytes, with a revision that tells whether it has changed.
 /// An `Arc` of a location is a location too, so a program can keep a handle to its own.
 ///
 /// ```
@@ -34,12 +35,12 @@ use crate::issues::RdfFormat;
 ///     }
 ///     fn read(&self) -> Result<StoredModel> {
 ///         let stored = self.0.lock().unwrap();
-///         Ok(StoredModel {
-///             content: stored.0.clone(),
-///             format: RdfFormat::JsonLd,
-///             base_iri: "http://example.org/m".to_string(),
-///             revision: stored.1.to_string(),
-///         })
+///         Ok(StoredModel::new(
+///             stored.0.clone(),
+///             RdfFormat::JsonLd,
+///             "http://example.org/m",
+///             stored.1.to_string(),
+///         ))
 ///     }
 ///     fn write(&self, content: &[u8], expected_revision: Option<&str>) -> Result<String> {
 ///         let mut stored = self.0.lock().unwrap();
@@ -92,8 +93,9 @@ impl<T: ModelLocation + ?Sized> ModelLocation for Arc<T> {
     }
 }
 
-/// A stored model as [`ModelLocation::read`] gives it.
+/// A stored model as [`ModelLocation::read`] gives it; own locations create it with [`new`](Self::new).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StoredModel {
     /// The model's bytes.
     pub content: Vec<u8>,
@@ -103,6 +105,19 @@ pub struct StoredModel {
     pub base_iri: String,
     /// Identifies this stored state: a different state has a different revision. Never empty.
     pub revision: String,
+}
+
+impl StoredModel {
+    /// The model's bytes, their format, the IRI that resolves relative IRIs in them, and the revision, which
+    /// identifies this stored state (never empty).
+    pub fn new(
+        content: impl Into<Vec<u8>>,
+        format: RdfFormat,
+        base_iri: impl Into<String>,
+        revision: impl Into<String>,
+    ) -> Self {
+        StoredModel { content: content.into(), format, base_iri: base_iri.into(), revision: revision.into() }
+    }
 }
 
 /// The location a text names, for example from a configuration file: a file path or a `file:` URI (see

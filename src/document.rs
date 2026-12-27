@@ -8,9 +8,9 @@ use crate::element::{ElementView, PassElement, ProcessModel};
 use crate::error::{Error, Result};
 use crate::graph::PassGraph;
 use crate::internal::text::{js_trim_start, without_bom};
-use crate::internal::{canonical, iri_repair, literal_check, parsers, sha256, validator, writers};
+use crate::internal::{canonical, iri_repair, limits, literal_check, parsers, sha256, validator, writers};
 use crate::issues::{IriHandling, Links, LoadIssue, LoadOptions, ParseOptions, RdfFormat, SaveOptions};
-use crate::location::{ModelLocation, location_of};
+use crate::location::{FileLocation, ModelLocation, location_of};
 use crate::merge::{self, MergeResult};
 use crate::state::{State, any};
 use crate::term::RdfTerm;
@@ -191,12 +191,17 @@ impl PassDocument {
         Self::parse_any(Some(&data), None, &parse, true)
     }
 
-    /// Opens the model stored at a location, given as text: a file path, a `file:` URI or, with the cargo feature
-    /// `http`, the address of a model on a server (see [`location_of`]).
+    /// Opens a model from where it is stored: a file, given as a path or as text, or, as text, a `file:` URI or (with
+    /// the cargo feature `http`) the address of a model on a server (see [`location_of`]).
     /// [`save_back`](Self::save_back) writes it back there. Fails as [`load`](Self::load), and with
     /// [`Error::InvalidArgument`] if the text names no supported location.
-    pub fn open(location: &str) -> Result<PassDocument> {
-        Self::open_at(location_of(location)?, &LoadOptions::default())
+    pub fn open(location: impl AsRef<Path>) -> Result<PassDocument> {
+        let path = location.as_ref();
+        let location = match path.to_str() {
+            Some(text) => location_of(text)?,
+            None => Arc::new(FileLocation::new(path)), // not Unicode: only a file can have such a name
+        };
+        Self::open_at(location, &LoadOptions::default())
     }
 
     /// Opens the model stored at a location; [`save_back`](Self::save_back) writes it back there. The options are
@@ -238,6 +243,9 @@ impl PassDocument {
     /// and N-Triples by name, RDF/XML and JSON-LD by content, so an .owl file that Protégé saved as JSON-LD is read
     /// correctly. Invalid IRIs are repaired and reported ([`load_issues`](Self::load_issues)), or refused with
     /// [`IriHandling::Strict`].
+    ///
+    /// Reading opens no address: JSON-LD that refers to an external context (`"@context": "https://..."`) is refused,
+    /// and so are documents beyond the limits of the repository's SECURITY.md ([`Error::Unreadable`]).
     pub fn parse(text: &str, options: &ParseOptions) -> Result<PassDocument> {
         Self::parse_any(None, Some(text), options, true)
     }
@@ -265,21 +273,30 @@ impl PassDocument {
         let unreadable = |m: &str| Error::unreadable(format!("Not a readable {format_name} document: {name}: {m}"));
         let repair = options.iri_handling == IriHandling::Repair;
         let text = without_bom(&text);
+        // the limits first: nothing below may run out of stack (or memory) for a file made to do harm
+        match format {
+            RdfFormat::RdfXml => Ok(()), // once its entities are replaced
+            RdfFormat::JsonLd => limits::check_json_nesting(text),
+            RdfFormat::Turtle | RdfFormat::CanonicalTurtle | RdfFormat::NTriples => limits::check_turtle_nesting(text),
+        }
+        .map_err(|m| unreadable(&m))?;
         let scan = match format {
             RdfFormat::RdfXml => Some(iri_repair::scan_rdf_xml(text, repair)),
-            RdfFormat::JsonLd => Some(iri_repair::scan_json_ld(text, repair).map_err(|m| unreadable(&m))?),
+            RdfFormat::JsonLd => Some(iri_repair::scan_json_ld(text, repair)),
             _ => None,
+        }
+        .transpose()
+        .map_err(|m| unreadable(&m))?;
+        let (mut source, mut issues) = match scan {
+            Some(s) => (s.text, s.issues),
+            None => (text.to_string(), Vec::new()),
         };
-        let mut issues: Vec<LoadIssue> = scan.as_ref().map(|s| s.issues.clone()).unwrap_or_default();
         if !repair && !issues.is_empty() {
             return Err(Error::InvalidIris { issues });
         }
-        let source = match (&scan, format) {
-            (Some(s), RdfFormat::RdfXml) => iri_repair::expand_internal_entities(&s.text),
-            (Some(s), _) => s.text.clone(),
-            (None, _) => text.to_string(),
-        };
         if format == RdfFormat::RdfXml {
+            source = limits::expand_entities(source).map_err(|m| unreadable(&m))?;
+            limits::check_xml_structure(&source).map_err(|m| unreadable(&m))?;
             require_qualified_root(&source, &name)?;
         }
         let parsed = parsers::parse(&source, format, &base_iri).map_err(|m| unreadable(&m))?;
@@ -754,10 +771,6 @@ fn require_qualified_root(text: &str, name: &str) -> Result<()> {
             rest = slice_after(rest, "?>");
         } else if rest.starts_with("<!--") {
             rest = slice_after(rest, "-->");
-        } else if rest.starts_with("<!DOCTYPE") {
-            let bracket = rest.find('[').map_or(-1, |i| i as isize);
-            let close = rest.find('>').map_or(-1, |i| i as isize);
-            rest = if bracket >= 0 && bracket < close { slice_after(rest, "]>") } else { slice(rest, close + 1) };
         } else {
             break;
         }

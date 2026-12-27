@@ -16,9 +16,17 @@ pub struct SiSiSettings {
     pub use_absolute_min_max: bool,
     /// Report a subject whose chances to reach an end state add up to less.
     pub warning_level_for_path_chances: f64,
+    /// How many steps (states as visited on one path) all paths of a run may have together. Their number can double
+    /// with every choice, so without a limit a small model could use up the memory; a behavior beyond the limit is
+    /// reported and not simulated.
+    pub max_path_steps: usize,
 }
 
 impl SiSiSettings {
+    /// The default of [`max_path_steps`](Self::max_path_steps); the largest real models known need about 16,000 at
+    /// depth 5.
+    pub const DEFAULT_MAX_PATH_STEPS: usize = 200_000;
+
     /// The add-in's defaults: recursion depth 3, 6 sigmas, absolute min/max, warning below 90%.
     pub fn defaults() -> Self {
         SiSiSettings {
@@ -26,6 +34,7 @@ impl SiSiSettings {
             sigmas_for_min_max: 6.0,
             use_absolute_min_max: true,
             warning_level_for_path_chances: 0.9,
+            max_path_steps: Self::DEFAULT_MAX_PATH_STEPS,
         }
     }
 
@@ -54,6 +63,11 @@ impl SiSiSettings {
     pub fn with_warning_level_for_path_chances(self, level: f64) -> Self {
         SiSiSettings { warning_level_for_path_chances: level, ..self }
     }
+
+    /// These settings with another limit of path steps; more need more memory (roughly 4 GB per million).
+    pub fn with_max_path_steps(self, steps: usize) -> Self {
+        SiSiSettings { max_path_steps: steps, ..self }
+    }
 }
 
 impl Default for SiSiSettings {
@@ -62,16 +76,19 @@ impl Default for SiSiSettings {
     }
 }
 
-/// `SiSiSettings[maxRecursionDepth=3, sigmasForMinMax=6.0, useAbsoluteMinMax=true, warningLevelForPathChances=0.9]`.
+/// `SiSiSettings[maxRecursionDepth=3, sigmasForMinMax=6.0, useAbsoluteMinMax=true, warningLevelForPathChances=0.9,
+/// maxPathSteps=200000]`.
 impl fmt::Display for SiSiSettings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "SiSiSettings[maxRecursionDepth={}, sigmasForMinMax={}, useAbsoluteMinMax={}, warningLevelForPathChances={}]",
+            "SiSiSettings[maxRecursionDepth={}, sigmasForMinMax={}, useAbsoluteMinMax={}, \
+             warningLevelForPathChances={}, maxPathSteps={}]",
             self.max_recursion_depth,
             java::double_to_string(self.sigmas_for_min_max),
             self.use_absolute_min_max,
-            java::double_to_string(self.warning_level_for_path_chances)
+            java::double_to_string(self.warning_level_for_path_chances),
+            self.max_path_steps
         )
     }
 }

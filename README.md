@@ -5,34 +5,73 @@ A Rust library to load, inspect, edit and save **subject-oriented process models
 [Abstract Layered PASS ontology (ALPS_ONT)](https://github.com/MatthesElstermann/ALPS_ONT). It is the Rust counterpart
 of [alps.java.api](https://github.com/I2PM/alps.java.api) (the reference),
 [alps.python.api](https://github.com/I2PM/alps.python.api),
-[alps.typescript.api](https://github.com/I2PM/alps.typescript.api) and alps.net.api, and reads models exactly as they
-do. It is built on the [oxigraph](https://github.com/oxigraph/oxigraph) parsers (oxttl, oxrdfxml, oxjsonld).
+[alps.typescript.api](https://github.com/I2PM/alps.typescript.api) and
+[alps.net.api](https://github.com/I2PM/alps.net.api) (.NET), and reads models exactly as they do. It is built
+on the [oxigraph](https://github.com/oxigraph/oxigraph) parsers (oxttl, oxrdfxml, oxjsonld).
 
-Version 1.1.1 has feature parity with alps.java.api 1.1.1: loading, IRI repair, the literal check, load issues,
-inference, the typed views, editing, saving, validation, snapshots, SiSi and the model check give exactly the results
-of the reference on the shared conformance suite (every file of its 44 models and 3 scenarios) and on 30 real models.
+**New to the library?** Three short tutorials:
+
+1. [Getting started](https://github.com/I2PM/alps.rust.api/blob/main/docs/GETTING_STARTED.md): build, save, open,
+   check and walk through a small model (15 minutes)
+2. [Working together](https://github.com/I2PM/alps.rust.api/blob/main/docs/WORKING_TOGETHER.md): several people on
+   one model, with files, git or a server (10 minutes)
+3. [Checking and simulating](https://github.com/I2PM/alps.rust.api/blob/main/docs/CHECK_AND_SIMULATE.md): find the
+   mistakes in a model from another tool, and how long the process takes (10 minutes)
+
+## Installation
+
+You need Rust 1.88 or later ([rustup](https://rustup.rs)). Add the library to your project's `Cargo.toml`:
 
 ```toml
 [dependencies]
-alps-api = { git = "https://github.com/I2PM/alps.rust.api", tag = "v1.1.1" }
+alps-api = { git = "https://github.com/I2PM/alps.rust.api", tag = "v1.2.0" }
 ```
 
-The cargo feature `http` (`features = ["http"]`), off by default, adds [models on a server](#on-a-server).
+(Once the crate is on crates.io, `alps-api = "1.2.0"` is enough.) The crate is called `alps-api`; in code it is
+`alps_api`. The cargo feature `http` (`features = ["http"]`), off by default, adds [models on a server](#on-a-server).
 
-(Once the crate is on crates.io, `alps-api = "1.1.1"` is enough.)
+On Windows, use Rust's default toolchain (MSVC); rustup offers to install the Microsoft C++ build tools it needs. The
+GNU toolchain (`x86_64-pc-windows-gnu`) without a MinGW installation stops with *error calling dlltool*, because it
+cannot build the crate `getrandom`, which the RDF parsers use. Then put this into the file `.cargo/config.toml` in your
+home folder:
 
-**New to the library?** [Getting started](https://github.com/I2PM/alps.rust.api/blob/main/docs/GETTING_STARTED.md) builds, saves, loads, checks and walks through a
-small process model in about 15 minutes.
+```toml
+[target.x86_64-pc-windows-gnu]
+rustflags = ["--cfg", 'getrandom_backend="windows_legacy"']
+```
+
+With the feature `http`, this toolchain also needs older versions of two crates in your project:
+`cargo update native-tls --precise 0.2.15`, then `cargo update schannel --precise 0.1.27`.
+
+Version 1.2.0 has feature parity with alps.java.api 1.2.0: loading, IRI repair, the literal check, load issues,
+inference, the typed views, editing, saving, the canonical form, merging, validation, snapshots, SiSi and the model
+check give exactly the results of the reference on the shared
+[conformance suite](#same-results-as-the-other-libraries). See the
+[changelog](https://github.com/I2PM/alps.rust.api/blob/main/CHANGELOG.md) for what is new.
 
 ## Quick start
 
-A longer introduction, step by step, is [Getting started](https://github.com/I2PM/alps.rust.api/blob/main/docs/GETTING_STARTED.md).
+`PassDocument::open` opens a model, and `save_back()` writes it back to where it came from:
 
 ```rust,no_run
-use alps_api::{LayerKind, Links, PassDocument, RdfFormat, StateKind, SubjectKind};
+use alps_api::{PassDocument, Subject};
 
 fn main() -> alps_api::Result<()> {
-    let doc = PassDocument::load("order-process.owl")?; // RDF/XML, JSON-LD, Turtle, N-Triples
+    let doc = PassDocument::open("order-process.owl")?; // RDF/XML, JSON-LD, Turtle, N-Triples
+    if let Some(customer) = doc.element_by_id_of::<Subject>("Customer") {
+        customer.set_label(Some("Kunde"), "de");
+    }
+    doc.save_back()
+}
+```
+
+Reading everything in a model, creating elements, and saving to other files:
+
+```rust,no_run
+use alps_api::{LayerKind, Links, PassDocument, RdfFormat, StateKind, SubjectKind, alps};
+
+fn main() -> alps_api::Result<()> {
+    let doc = PassDocument::open("order-process.owl")?;
 
     for model in doc.process_models() {
         for subject in model.subjects() {
@@ -54,13 +93,13 @@ fn main() -> alps_api::Result<()> {
     let work = sbd.create_state("Work", StateKind::Do)?; // the first state becomes the initial state
     work.set_end_state(true)?;
     work.set_value(
-        "http://www.imi.kit.edu/abstract-pass-ont#hasSimpleSimDurationMeanValue",
+        alps::hasSimpleSimDurationMeanValue,
         Some("PT10M"),
         Some("http://www.w3.org/2001/XMLSchema#dayTimeDuration"),
     );
 
-    doc.save("out.owl")?; // links in both directions
-    println!("{}", doc.serialize(RdfFormat::Turtle, Links::AsStated)?); // exactly the statements
+    doc.save("out.owl")?; // a copy in another file; the format comes from the extension
+    println!("{}", doc.serialize(RdfFormat::Turtle, Links::AsStated)?); // exactly the statements, as text
     Ok(())
 }
 ```
@@ -209,9 +248,14 @@ fn main() -> alps_api::Result<()> {
 The rules are specified in alps.conformance's [FORMAT.md](https://github.com/I2PM/alps.conformance/blob/main/FORMAT.md).
 Blank nodes must form trees (each is used at most once), as in all models seen so far, and language tags must be
 ones Turtle can write (`en-US`, not `en_US`, which RDF/XML can hold); otherwise the canonical form and the hash are
-refused (`Error::Unwritable`). The crate also has a command line, `alps`: install it with
-`cargo install --git https://github.com/I2PM/alps.rust.api`, or run it in this repository with
-`cargo run --release --bin alps -- ...`.
+refused (`Error::Unwritable`).
+
+The crate also has a command line, `alps`. Install it (or run it in a clone of the repository with
+`cargo run --release --bin alps -- ...`):
+
+```sh
+cargo install --locked --git https://github.com/I2PM/alps.rust.api --tag v1.2.0 alps-api
+```
 
 ```text
 alps convert order.owl order.ttl --format canonical
@@ -226,7 +270,8 @@ arguments.
 
 ## Files, and other places
 
-`PassDocument::open` opens a model from the place where it is stored, and `save_back()` writes it back there:
+`PassDocument::open` opens a model from the place where it is stored, and `save_back()` writes it back there. (`load`
+and `save` only read and write a file, without remembering it.)
 
 ```rust,no_run
 use alps_api::PassDocument;
@@ -259,7 +304,7 @@ fn save(doc: &PassDocument) -> alps_api::Result<()> {
 }
 ```
 
-Without changes (`has_unsaved_changes()`), `save_back()` leaves the file alone. `.ttl` files are written in canonical
+Without unsaved changes (`has_unsaved_changes()`), `save_back()` leaves the file alone. `.ttl` files are written in canonical
 Turtle, the form made for git. `doc.save_as(FileLocation::new(path))` moves a document to another place, replacing
 what is there; `doc.save(path)` writes a copy. For files, the check and the writing are two steps, so a change in the
 very moment between them goes unnoticed.
@@ -267,7 +312,12 @@ very moment between them goes unnoticed.
 ### On a server
 
 With the cargo feature `http`, the location can also be the address of a model on a server; nothing else in the program
-changes:
+changes. In `Cargo.toml`:
+
+```toml
+[dependencies]
+alps-api = { git = "https://github.com/I2PM/alps.rust.api", tag = "v1.2.0", features = ["http"] }
+```
 
 ```rust,no_run
 use alps_api::PassDocument;
@@ -307,8 +357,8 @@ Any other web address of a model file works too; saving needs a server that acce
   `pkg-config`). Without the feature, a web address gives an error that names it.
 
 Other kinds of storage, such as a database, are added by implementing the trait `ModelLocation`: a name, a format, and
-methods that read and write a model as bytes with a revision; `PassDocument::open_at` opens a model there. The rest of
-the program stays the same.
+methods that read (`StoredModel::new(...)`) and write a model as bytes with a revision; `PassDocument::open_at` opens a
+model there. The rest of the program stays the same.
 
 ## Merging models, and git
 
@@ -364,6 +414,8 @@ locally. The rules are specified in alps.conformance's
   `InteractionContainer` first. `element.cast::<Subject>()`, `doc.elements_of::<State>()` and
   `doc.element_by_id_of::<Subject>("Customer")` ask for a kind.
 - Every view reads the document, so changes are visible at once through all handles. Lists are sorted by IRI.
+- Enums that may grow in later versions (`Error`, `RdfFormat`, `Check`, `LoadIssueKind`, `ConflictKind`, `ViewType`)
+  are `#[non_exhaustive]`: a `match` over them needs an arm `_ => ...`.
 - One error type, `alps_api::Error`, and `alps_api::Result`. Bad input files never panic: they give load issues or
   `Error::Unreadable`, exactly where the reference does.
 - Reports, options and results are plain values: `ValidationReport` (cheap to clone), `ValidationOptions`,
@@ -397,12 +449,14 @@ locally. The rules are specified in alps.conformance's
   Turtle IRIs with characters such as `|` or `{`, and the line numbers of invalid literals from where Jena's parser
   reports them.
 - Written as the reference writes: IRIs and strings in N-Triples and Turtle escaped as Jena escapes them (`\u007C`,
-  `\uFFFD`), and RDF/XML
-  refused (`Error::Unwritable`) where Jena cannot write it either, such as a property `http://example.org/props/9`
-  that has no XML name, or an IRI or literal with a character XML 1.0 does not allow (U+0000–U+001F other than tab,
-  line feed and carriage return, U+FFFE, U+FFFF); `doc.serialize` therefore returns a `Result`.
+  `\uFFFD`), and RDF/XML refused (`Error::Unwritable`) where Jena cannot write it either, such as a property
+  `http://example.org/props/9` that has no XML name, or an IRI or literal with a character XML 1.0 does not allow
+  (U+0000–U+001F other than tab, line feed and carriage return, U+FFFE, U+FFFF); `doc.serialize` therefore returns a
+  `Result`.
 - `standard_pass` and `alps`: the IRIs of all ontology terms, named as in the other libraries
   (`standard_pass::hasModelComponentID`).
+- Safe with models from other people: files made to use up memory or to contact other computers are refused, see
+  [SECURITY.md](https://github.com/I2PM/alps.rust.api/blob/main/SECURITY.md).
 - What the library needs from the ontologies is generated into the code (`tools/generate.mjs`), so nothing is parsed
   at startup.
 - Validation with the rules and messages of the other libraries, on demand, on load or before saving.
@@ -417,11 +471,11 @@ locally. The rules are specified in alps.conformance's
 
 `tests/conformance.rs` checks the library against the shared conformance suite,
 [alps.conformance](https://github.com/I2PM/alps.conformance) (found next to this repository or through
-`ALPS_CONFORMANCE`): for each of its 44 models every file of the suite (load issues, reading, snapshot, validation,
+`ALPS_CONFORMANCE`): for each of its 81 models every file of the suite (load issues, reading, snapshot, validation,
 and SiSi's subjects, end states, findings and both model checks, the canonical form and the content hash), the
 statements and canonical form every editing scenario saves, and the result and conflicts of every merge case.
 Every file is compared byte for byte. `tests/real_models.rs` does the same for folders of real models (see the
-comment in the file); on 2026-12-16 all files of all 30 real models were the same as in Java.
+comment in the file); on 2026-12-24 all files of all 30 real models were the same as in Java.
 
 Known differences from the reference:
 
@@ -429,9 +483,14 @@ Known differences from the reference:
   read as UTF-8; Java decodes them.
 - When several invalid literals have the same value and line but different datatypes, their order can differ (Jena's
   order is that of its hash tables).
-- Saved files (other than the canonical form, which is the same byte for byte) hold the same statements, each written the same way in N-Triples, but the layout differs: the order of
-  statements (sorted here, Jena's hash order there), prefixes and pretty-printing in Turtle and RDF/XML, and JSON-LD
-  in expanded form (the reference writes compacted JSON-LD with a context).
+- Saved files (other than the canonical form, which is the same byte for byte) hold the same statements, each written
+  the same way in N-Triples, but the layout differs: the order of statements (sorted here, Jena's hash order there),
+  prefixes and pretty-printing in Turtle and RDF/XML, and JSON-LD in expanded form (the reference writes compacted
+  JSON-LD with a context).
+- JSON-LD that refers to an external context is always refused; Java has an option to load it.
+- RDF/XML with more than 128 namespace declarations in scope of one element is refused (a limit of the XML parser).
+- The writers do not nest blank nodes, so blank nodes nested thousands of levels deep can be saved in every format;
+  Java refuses that.
 - RDF/XML is refused for the IRIs Jena refuses that matter in practice (characters never allowed in an IRI,
   incomplete %-escapes, `http:` without an authority, `urn:` without a valid namespace identifier, property IRIs
   without an XML name); Jena checks IRIs more thoroughly, and its messages for characters name a position.
@@ -443,7 +502,7 @@ OpenSSL's development files.
 
 ```sh
 cargo build
-cargo test                       # unit tests, the API, validation, snapshots, SiSi, the command line, the suite
+cargo test                       # unit tests, the API, validation, snapshots, SiSi, the command line, tutorials, suite
 cargo test --features http       # also models on a server, against an imitation, and the examples of this README
 ALPS_SERVERS="<address>;<address>|<user>|<password>" cargo test --features http --test real_servers   # triple stores
 cargo test --release --lib       # also checks that editing 1,000 states takes well under a second
@@ -454,19 +513,19 @@ java tools/CharsetTables.java    # writes src/generated/charsets.rs from Java's 
 ```
 
 `.cargo/config.toml` selects getrandom's legacy Windows backend for the `x86_64-pc-windows-gnu` target, because a
-self-contained GNU toolchain cannot build the default one (it has no assembler for dlltool); it changes nothing for
-crates that depend on this one. For the same reason `Cargo.lock` holds back `native-tls` (0.2.15) and `schannel`
-(0.1.27): newer versions of `schannel` need the assembler too. Programs that use the library are not bound to them.
+self-contained GNU toolchain cannot build the default one (it has no assembler for dlltool). It does not apply to
+programs that use the library: see [Installation](#installation). For the same reason `Cargo.lock` holds back `native-tls` (0.2.15) and `schannel`
+(0.1.27): newer versions of `schannel` need the assembler too.
 
 ## Related projects
 
 - [alps.java.api](https://github.com/I2PM/alps.java.api), the reference implementation, with alps-sisi
 - [alps.python.api](https://github.com/I2PM/alps.python.api), [alps.typescript.api](https://github.com/I2PM/alps.typescript.api)
-  and alps.net.api, the Python, TypeScript and C# counterparts
+  and [alps.net.api](https://github.com/I2PM/alps.net.api) (folder `v2`), the Python, TypeScript and C# counterparts
 - [alps.conformance](https://github.com/I2PM/alps.conformance), the shared conformance suite
 - [Standard PASS ontology](https://github.com/I2PM/Standard-PASS-Ontology),
   [ALPS_ONT](https://github.com/MatthesElstermann/ALPS_ONT)
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](https://github.com/I2PM/alps.rust.api/blob/main/LICENSE).

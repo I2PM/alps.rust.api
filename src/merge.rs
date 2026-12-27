@@ -67,7 +67,8 @@ static SINGLE_VALUED: LazyLock<HashSet<String>> = LazyLock::new(|| {
 });
 
 named_enum! {
-    /// The kind of a merge [`Conflict`].
+    /// The kind of a merge [`Conflict`]. Later versions may add kinds.
+    #[non_exhaustive]
     ConflictKind {
         /// Both sides changed a single-valued property differently.
         Value = "VALUE",

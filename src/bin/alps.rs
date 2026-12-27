@@ -193,7 +193,8 @@ fn merge(args: &[String], err: &mut dyn Write) -> Result<u8, Failure> {
     Ok(if result.is_clean() { 0 } else { 1 })
 }
 
-/// Loads a merge input; an empty file is an empty document (no statement at all), a file without a known extension takes P's format.
+/// Loads a merge input; an empty file is an empty document (no statement at all), a file without a known extension
+/// takes P's format.
 fn load_for_merge(file: &str, path: Option<&str>) -> Result<PassDocument, Failure> {
     if std::fs::metadata(file)?.len() == 0 {
         // an empty document without any statement: empty N-Triples, with the file's URI as base

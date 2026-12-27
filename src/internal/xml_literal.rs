@@ -4,11 +4,12 @@
 //!
 //! The RDF/XML parser drops comments and processing instructions from XML literals, so the literals are taken from
 //! the source text: [`prepare`] replaces the content of each one with a placeholder before the text is parsed, and
-//! [`resolve`] gives the canonical form for a placeholder the parser returns. A literal the scan cannot read (an
-//! entity it does not know, for example) is left to the parser, and its value is then canonicalized by
-//! [`canonical`].
+//! [`resolve`] gives the canonical form for a placeholder the parser returns. A literal the scan cannot read (with
+//! an undefined entity, for example) is left to the parser, and its value is then canonicalized by
+//! [`canonical`]. The document's own entities are replaced before (`limits::expand_entities`).
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
@@ -28,8 +29,7 @@ pub(crate) struct Prepared {
 pub(crate) fn prepare(text: &str) -> Prepared {
     let mut out = String::with_capacity(text.len());
     let mut literals = Vec::new();
-    let mut entities: HashMap<String, String> = HashMap::new();
-    let mut scopes: Vec<HashMap<String, String>> = vec![default_scope()];
+    let mut scopes: Vec<Scope> = vec![default_scope()];
     let mut copied = 0; // text before this offset is in `out`
     let mut i = 0;
     while let Some(k) = text[i..].find('<') {
@@ -45,8 +45,7 @@ pub(crate) fn prepare(text: &str) -> Prepared {
             let Some(e) = rest.find("]]>") else { break };
             i += e + 3;
         } else if rest.starts_with("<!") {
-            let Some(len) = doctype(rest, &mut entities) else { break };
-            i += len;
+            break; // a declaration, which the parser gets none of
         } else if rest.starts_with("</") {
             scopes.pop();
             if scopes.is_empty() {
@@ -59,7 +58,7 @@ pub(crate) fn prepare(text: &str) -> Prepared {
             let attributes: Vec<(String, String)> = attributes
                 .into_iter()
                 .map(|(key, value)| {
-                    let value = unescape(&value, &entities).unwrap_or(value);
+                    let value = unescape(&value).unwrap_or(value);
                     (key, value)
                 })
                 .collect();
@@ -88,7 +87,7 @@ pub(crate) fn prepare(text: &str) -> Prepared {
                 }
             };
             let content = &text[content_start..content_end];
-            if let Some(canonical) = canonicalize(content, Some(&scope), &entities) {
+            if let Some(canonical) = canonicalize(content, Some(&scope)) {
                 let placeholder =
                     format!("{MARK}{}{MARK_END}{}", literals.len(), "\n".repeat(content.matches('\n').count()));
                 literals.push(canonical);
@@ -125,67 +124,24 @@ pub(crate) fn resolve<'p>(value: &str, prepared: &'p Prepared) -> Option<&'p str
     prepared.literals.get(number.parse::<usize>().ok()?).map(String::as_str)
 }
 
+/// Namespaces by prefix ("" for the default namespace), shared until an element declares others: copying them for
+/// each element would be slow for a file with many of both.
+type Scope = Rc<HashMap<String, String>>;
+
 /// The namespaces in scope everywhere: only `xml`.
-fn default_scope() -> HashMap<String, String> {
-    HashMap::from([("xml".to_string(), XML_NS.to_string())])
+fn default_scope() -> Scope {
+    Rc::new(HashMap::from([("xml".to_string(), XML_NS.to_string())]))
 }
 
 /// Adds the namespace declarations among attributes to a scope.
-fn declare(attributes: &[(String, String)], scope: &mut HashMap<String, String>) {
+fn declare(attributes: &[(String, String)], scope: &mut Scope) {
     for (key, value) in attributes {
         if key == "xmlns" {
-            scope.insert(String::new(), value.clone());
+            Rc::make_mut(scope).insert(String::new(), value.clone());
         } else if let Some(p) = key.strip_prefix("xmlns:") {
-            scope.insert(p.to_string(), value.clone());
+            Rc::make_mut(scope).insert(p.to_string(), value.clone());
         }
     }
-}
-
-/// A `<!DOCTYPE ...>` (or another declaration) at the start of `s`: its length; the internal entities it declares
-/// are added to `entities` (those whose value is plain text).
-fn doctype(s: &str, entities: &mut HashMap<String, String>) -> Option<usize> {
-    let b = s.as_bytes();
-    let mut i = 2;
-    let mut quote = None;
-    let mut subset = false;
-    while i < b.len() {
-        match (quote, b[i]) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), _) => {}
-            (None, b'"' | b'\'') if !subset => quote = Some(b[i]),
-            (None, b'[') => subset = true,
-            (None, b']') => subset = false,
-            (None, b'>') if !subset => break,
-            _ => {}
-        }
-        i += 1;
-    }
-    if i >= b.len() {
-        return None;
-    }
-    let declaration = &s[..i];
-    let mut from = 0;
-    while let Some(k) = declaration[from..].find("<!ENTITY") {
-        let at = from + k + "<!ENTITY".len();
-        from = at;
-        let rest = declaration[at..].trim_start();
-        if rest.starts_with('%') {
-            continue; // a parameter entity
-        }
-        let name_end = rest.find(|c: char| c.is_whitespace())?;
-        let name = &rest[..name_end];
-        let value = rest[name_end..].trim_start();
-        let Some(q) = value.chars().next().filter(|&c| c == '"' || c == '\'') else { continue };
-        let Some(close) = value[1..].find(q) else { continue };
-        // character references are replaced where the entity is declared; values with markup or other
-        // references are not read (the parser then gives the literal)
-        if let Some(text) = unescape(&value[1..=close], &HashMap::new())
-            && !text.contains(['<', '&'])
-        {
-            entities.entry(name.to_string()).or_insert(text);
-        }
-    }
-    Some(i + 1)
 }
 
 /// From the start of an element's content: where the content ends and where its end tag ends.
@@ -220,24 +176,20 @@ fn element_end(text: &str, from: usize) -> Option<(usize, usize)> {
 
 struct Element {
     name: String,
-    /// The namespaces in scope after this element's declarations ("" for the default namespace).
-    in_scope: HashMap<String, String>,
+    /// The namespaces in scope after this element's declarations.
+    in_scope: Scope,
     /// The namespaces the output has declared on this element or its ancestors.
-    rendered: HashMap<String, String>,
+    rendered: Scope,
 }
 
 /// The canonical form of an XML literal written by the parser; `None` if it cannot be read (then it stays as is).
 pub(crate) fn canonical(xml: &str) -> Option<String> {
-    canonicalize(xml, None, &HashMap::new())
+    canonicalize(xml, None)
 }
 
 /// The canonical form of XML: from the source text if a scope (the namespaces in scope where the literal starts) is
 /// given, else as the parser writes it (each top element declares the namespaces in scope).
-fn canonicalize(
-    xml: &str,
-    scope: Option<&HashMap<String, String>>,
-    entities: &HashMap<String, String>,
-) -> Option<String> {
+fn canonicalize(xml: &str, scope: Option<&Scope>) -> Option<String> {
     let source = scope.is_some();
     // the line breaks of the source as an XML parser reads them
     let normalized;
@@ -286,12 +238,12 @@ fn canonicalize(
         } else if rest.starts_with("<!") {
             return None;
         } else if rest.starts_with('<') {
-            let values = if source { Values::Source(entities) } else { Values::Parsed };
+            let values = if source { Values::Source } else { Values::Parsed };
             let (len, name, attributes, empty) = start_tag(rest, values)?;
             i += len;
             let (in_scope, rendered) = match stack.last() {
                 Some(p) => (p.in_scope.clone(), p.rendered.clone()),
-                None => (top_scope.clone(), HashMap::new()),
+                None => (top_scope.clone(), Scope::default()),
             };
             let mut element = Element { name: name.clone(), in_scope, rendered };
             declare(&attributes, &mut element.in_scope);
@@ -316,7 +268,7 @@ fn canonicalize(
                 let ns = element.in_scope.get(&prefix).cloned().unwrap_or_default();
                 let shown = element.rendered.get(&prefix).cloned().unwrap_or_default();
                 if ns != shown {
-                    element.rendered.insert(prefix.clone(), ns.clone());
+                    Rc::make_mut(&mut element.rendered).insert(prefix.clone(), ns.clone());
                     declarations.push((prefix, ns));
                 }
             }
@@ -348,7 +300,7 @@ fn canonicalize(
             }
         } else {
             let end = rest.find('<').unwrap_or(rest.len());
-            escape_text(&unescape(&rest[..end], entities)?, &mut out);
+            escape_text(&unescape(&rest[..end])?, &mut out);
             i += end;
         }
     }
@@ -365,12 +317,11 @@ fn local_of(name: &str) -> &str {
 
 /// How [`start_tag`] reads attribute values.
 #[derive(Clone, Copy)]
-enum Values<'e> {
+enum Values {
     /// As the parser writes them, unescaped.
     Parsed,
-    /// From the source, normalized as an XML parser does (white space characters become spaces) and unescaped
-    /// with the document's entities.
-    Source(&'e HashMap<String, String>),
+    /// From the source, normalized as an XML parser does (white space characters become spaces) and unescaped.
+    Source,
     /// From the source, normalized but not unescaped.
     Raw,
 }
@@ -416,8 +367,8 @@ fn start_tag(s: &str, values: Values) -> Option<(usize, String, Vec<(String, Str
                 }
                 let raw = &s[j + 1..close];
                 let value = match values {
-                    Values::Parsed => unescape(raw, &HashMap::new())?,
-                    Values::Source(entities) => unescape(&raw.replace(['\t', '\n', '\r'], " "), entities)?,
+                    Values::Parsed => unescape(raw)?,
+                    Values::Source => unescape(&raw.replace(['\t', '\n', '\r'], " "))?,
                     Values::Raw => raw.replace(['\t', '\n', '\r'], " "),
                 };
                 attributes.push((key, value));
@@ -427,7 +378,7 @@ fn start_tag(s: &str, values: Values) -> Option<(usize, String, Vec<(String, Str
     }
 }
 
-fn unescape(s: &str, entities: &HashMap<String, String>) -> Option<String> {
+fn unescape(s: &str) -> Option<String> {
     if !s.contains('&') {
         return Some(s.to_string());
     }
@@ -451,7 +402,7 @@ fn unescape(s: &str, entities: &HashMap<String, String>) -> Option<String> {
                 };
                 out.push(char::from_u32(code)?);
             }
-            _ => out.push_str(entities.get(entity)?),
+            _ => return None,
         }
         rest = &rest[semi + 1..];
     }

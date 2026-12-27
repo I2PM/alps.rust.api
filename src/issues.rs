@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use crate::validation::ValidationOptions;
 
-/// RDF serializations the library reads and writes.
+/// RDF serializations the library reads and writes. Later versions may add formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum RdfFormat {
     /// RDF/XML, the format of OWL files written by Protégé and the PASS tools (.owl, .rdf, .xml).
     RdfXml,

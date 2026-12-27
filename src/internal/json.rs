@@ -2,6 +2,7 @@
 //! numbers keep their text, and a repeated member replaces the earlier one in its place (as in JavaScript's
 //! `JSON.parse`).
 
+use std::collections::HashMap;
 use std::fmt::Write;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +56,7 @@ impl Parser<'_> {
                 self.i += 1;
                 self.depth += 1;
                 let mut members: Vec<(String, Json)> = Vec::new();
+                let mut places: HashMap<String, usize> = HashMap::new();
                 self.ws();
                 if self.s.get(self.i) == Some(&b'}') {
                     self.i += 1;
@@ -74,9 +76,12 @@ impl Parser<'_> {
                     self.i += 1;
                     self.ws();
                     let value = self.value()?;
-                    match members.iter_mut().find(|(k, _)| *k == key) {
-                        Some(existing) => existing.1 = value,
-                        None => members.push((key, value)),
+                    match places.get(&key) {
+                        Some(&place) => members[place].1 = value,
+                        None => {
+                            places.insert(key.clone(), members.len());
+                            members.push((key, value));
+                        }
                     }
                     self.ws();
                     match self.s.get(self.i) {

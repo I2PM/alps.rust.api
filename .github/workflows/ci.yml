@@ -42,7 +42,7 @@ jobs:
       - name: Test
         working-directory: alps.rust.api
         run: cargo test --release
-      - name: Test with models on a server
+      - name: Test with models on a server (also compiles examples/on_a_server.rs, shown in the tutorial)
         working-directory: alps.rust.api
         run: cargo test --release --features http
       - name: Documentation

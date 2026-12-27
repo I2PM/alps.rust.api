@@ -4,6 +4,8 @@
 //! comments and processing instructions. Document type declarations are not read (the caller refuses them).
 //! Positions in messages count UTF-16 code units, as in the other libraries.
 
+use crate::internal::limits::MAX_NESTING;
+
 /// An element: its tag name and its children (elements and text).
 #[derive(Debug, Clone)]
 pub(crate) struct XmlNode {
@@ -53,13 +55,14 @@ impl XmlNode {
 struct Reader {
     text: Vec<u16>,
     i: usize,
+    depth: usize,
 }
 
 type Parsed<T> = Result<T, String>;
 
 /// Parses a document and returns its root element, or the message of what is not well-formed.
 pub(crate) fn parse(text: &str) -> Parsed<XmlNode> {
-    let mut r = Reader { text: text.encode_utf16().collect(), i: 0 };
+    let mut r = Reader { text: text.encode_utf16().collect(), i: 0, depth: 0 };
     r.misc()?;
     if r.i >= r.text.len() {
         return Err(r.fail("no element found"));
@@ -189,6 +192,17 @@ impl Reader {
         if self.current() != b'<' as u16 || self.i >= self.text.len() {
             return Err(self.fail("syntax error"));
         }
+        // elements are read (and later their text collected) recursively; response definitions have three levels
+        if self.depth == MAX_NESTING {
+            return Err(self.fail(&format!("nested more than {MAX_NESTING} levels deep")));
+        }
+        self.depth += 1;
+        let element = self.open_element();
+        self.depth -= 1;
+        element
+    }
+
+    fn open_element(&mut self) -> Parsed<XmlNode> {
         self.i += 1;
         let tag = self.name()?;
         loop {

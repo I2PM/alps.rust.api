@@ -58,6 +58,12 @@ fn describe_transition(t: TransitionSnapshot<'_>) -> String {
 
 // ====================================================================== the objects
 
+/// How many steps one path may have; the calculation follows a path recursively.
+const MAXIMUM_PATH_LENGTH: usize = 500;
+
+/// Why building a behavior's paths was given up: they exceed a limit.
+struct TooManyPaths(String);
+
 /// One path through a behavior that ends in sending a message (response path, first-send path or trigger path).
 /// The nodes run backwards: the sending state first, the start of the path last.
 #[derive(Default)]
@@ -151,6 +157,8 @@ struct Node<'a> {
     macro_called: bool,
     run: RunId,
     parent: Option<NodeId>,
+    /// The number of steps from the start of the path to this one, including those of the calling macro states.
+    length: usize,
     /// `None` only for terminal nodes.
     state: Option<StateSnapshot<'a>>,
     input: Option<TransitionSnapshot<'a>>,
@@ -203,6 +211,7 @@ impl<'a> Node<'a> {
             macro_called: false,
             run,
             parent,
+            length: 0, // set by Simulation::new_node
             state,
             input,
             chance,
@@ -218,6 +227,16 @@ impl<'a> Node<'a> {
     }
 }
 
+/// What a subject says when asked for a response object (see [`Simulation::ask_with_extending`]).
+enum Answer {
+    /// It has such objects; this is the one asked for, if any.
+    Own(Option<ObjId>),
+    /// An interface subject's default.
+    Default,
+    /// It has none: the subjects extending it may.
+    AskExtending,
+}
+
 type ByMessage = OrderedMap<String, ObjId>;
 type ByInquiry = OrderedMap<String, ByMessage>;
 
@@ -226,6 +245,8 @@ type ByInquiry = OrderedMap<String, ByMessage>;
 struct Run<'a> {
     root: Option<NodeId>,
     root_valid: bool,
+    /// The paths exceeded the limits (see [`SiSiSettings::max_path_steps`]): not simulated, and reported as such.
+    too_many_paths: bool,
     start_state: Option<StateSnapshot<'a>>,
     extending_subjects: Vec<RunId>,
     entry_state_extensions: Vec<StateSnapshot<'a>>,
@@ -273,6 +294,7 @@ impl<'a> Run<'a> {
         Run {
             root: None,
             root_valid: false,
+            too_many_paths: false,
             start_state: None,
             extending_subjects: Vec::new(),
             entry_state_extensions: Vec::new(),
@@ -361,6 +383,12 @@ pub(crate) struct Simulation<'a> {
     runs: Vec<Run<'a>>,
     objects: Vec<ResponseObject>,
     paths: Vec<ResponsePath>,
+    /// The steps of all paths built so far.
+    path_steps: usize,
+    /// While a macro is set up: the length of the path to the state calling it.
+    caller_path_length: usize,
+    /// How many calls of `try_to_calculate_all_first_send_paths` are inside each other.
+    first_send_depth: usize,
 }
 
 impl<'a> Simulation<'a> {
@@ -389,6 +417,9 @@ impl<'a> Simulation<'a> {
             runs: Vec::new(),
             objects: Vec::new(),
             paths: Vec::new(),
+            path_steps: 0,
+            caller_path_length: 0,
+            first_send_depth: 0,
         }
     }
 
@@ -834,6 +865,7 @@ impl<'a> Simulation<'a> {
         macro_behavior: SubjectBehaviorSnapshot<'a>,
         caller: RunId,
         calling_state: StateSnapshot<'a>,
+        path_length: usize,
     ) -> Option<RunId> {
         if let Some(&done) = self.macros.get(macro_behavior.iri()) {
             return Some(done);
@@ -865,7 +897,9 @@ impl<'a> Simulation<'a> {
             Some(macro_behavior),
             false,
         ));
+        let outer = std::mem::replace(&mut self.caller_path_length, path_length);
         self.initialize_subject(run);
+        self.caller_path_length = outer;
         self.macros_in_progress.remove(macro_behavior.iri());
         self.macros.insert(macro_behavior.iri().to_string(), run);
         self.macro_runs.push(run);
@@ -1180,7 +1214,8 @@ impl<'a> Simulation<'a> {
 
     // ====================================================================== the path tree: building
 
-    fn new_node(&mut self, node: Node<'a>) -> NodeId {
+    fn new_node(&mut self, mut node: Node<'a>) -> NodeId {
+        node.length = node.parent.map_or(self.caller_path_length, |p| self.nodes[p].length) + 1;
         self.nodes.push(node);
         self.nodes.len() - 1
     }
@@ -1193,8 +1228,22 @@ impl<'a> Simulation<'a> {
         self.settings.sigmas_for_min_max
     }
 
+    /// Counts a step of a path, `length` steps from its start.
+    fn count_path_step(&mut self, length: usize) -> Result<(), TooManyPaths> {
+        if length > MAXIMUM_PATH_LENGTH {
+            return Err(TooManyPaths(format!("a path has more than {MAXIMUM_PATH_LENGTH} steps")));
+        }
+        let limit = self.settings.max_path_steps;
+        if self.path_steps >= limit {
+            return Err(TooManyPaths(format!("the paths of the model have more than {limit} steps in total")));
+        }
+        self.path_steps += 1;
+        Ok(())
+    }
+
     /// Builds this path and everything after it; false if it leads nowhere.
-    fn initialize(&mut self, n: NodeId) -> bool {
+    fn initialize(&mut self, n: NodeId) -> Result<bool, TooManyPaths> {
+        self.count_path_step(self.nodes[n].length)?;
         let state = self.st(n);
         if self.occurrences(n, state) > self.settings.max_recursion_depth {
             // visited too often on this branch without reaching an end: the branch ends here
@@ -1203,13 +1252,13 @@ impl<'a> Simulation<'a> {
             node.end_state = false;
             node.internal_duration.known = false;
             self.try_to_determine_duration(n);
-            return true;
+            return Ok(true);
         }
         self.nodes[n].end_state = state.is_end_state() || state.kind() == StateKind::Reference;
-        let valid = self.create_follow_up_paths(n);
+        let valid = self.create_follow_up_paths(n)?;
         self.nodes[n].internal_duration.known = false;
         self.try_to_determine_duration(n);
-        valid
+        Ok(valid)
     }
 
     fn occurrences(&self, n: NodeId, s: StateSnapshot<'a>) -> i32 {
@@ -1224,7 +1273,7 @@ impl<'a> Simulation<'a> {
         count
     }
 
-    fn create_follow_up_paths(&mut self, n: NodeId) -> bool {
+    fn create_follow_up_paths(&mut self, n: NodeId) -> Result<bool, TooManyPaths> {
         let run = self.nodes[n].run;
         let state = self.st(n);
         let outgoing = state.outgoing_transitions();
@@ -1321,7 +1370,7 @@ impl<'a> Simulation<'a> {
                                 describe_state(state)
                             ),
                         );
-                        return false;
+                        return Ok(false);
                     }
                 }
             } else if target.kind() == StateKind::ChoiceSegmentPath {
@@ -1414,7 +1463,7 @@ impl<'a> Simulation<'a> {
             }
 
             let child = self.new_node(child);
-            let valid = self.initialize(child);
+            let valid = self.initialize(child)?;
             if valid {
                 self.nodes[n].children.set(t.iri().to_string(), child);
             }
@@ -1463,7 +1512,7 @@ impl<'a> Simulation<'a> {
         if !self.nodes[n].children.is_empty() {
             self.runs[run].states_in_tree.add(state.iri());
         }
-        !self.nodes[n].children.is_empty()
+        Ok(!self.nodes[n].children.is_empty())
     }
 
     // ------------------------------------------------------------------ choice segments
@@ -2078,7 +2127,7 @@ impl<'a> Simulation<'a> {
             node.category_key = category_key;
             if let Some(macro_behavior) = state.macro_behavior() {
                 self.nodes[n].macro_called = true;
-                let macro_run = self.macro_of(macro_behavior, run, state);
+                let macro_run = self.macro_of(macro_behavior, run, state, self.nodes[n].length);
                 self.nodes[n].macro_run = macro_run;
                 if let Some(macro_run) = macro_run {
                     match self.runs[macro_run].root {
@@ -2914,9 +2963,36 @@ impl<'a> Simulation<'a> {
             self.finding(run, Severity::Warning, None, format!("Warning! No Start State found in SBD of: {name}"));
             return;
         };
+        if let Err(TooManyPaths(limit)) = self.build_paths(run, start, &name) {
+            let r = &mut self.runs[run];
+            r.too_many_paths = true;
+            r.root = None;
+            r.root_valid = false;
+            r.additional_entry_paths.clear();
+            r.response_objects = OrderedMap::new();
+            r.first_send_paths = OrderedMap::new();
+            r.trigger_paths = OrderedMap::new();
+            self.finding(
+                run,
+                Severity::Error,
+                None,
+                format!(
+                    "The behavior of {name} is not simulated: {limit}. Fewer choices in a row, or a smaller recursion \
+                     depth, reduce the paths."
+                ),
+            );
+            return;
+        }
+        self.compare_messages_sent_in_sid_and_sbd(run);
+        self.try_to_calculate_all_response_paths(run);
+        self.try_to_calculate_all_first_send_paths(run);
+        self.try_to_calculate_all_trigger_paths(run, &mut None);
+    }
+
+    fn build_paths(&mut self, run: RunId, start: StateSnapshot<'a>, name: &str) -> Result<(), TooManyPaths> {
         let root = self.new_node(Node::new(run, None, Some(start), None, 1.0));
         self.runs[run].root = Some(root);
-        let valid = self.initialize(root);
+        let valid = self.initialize(root)?;
         self.runs[run].root_valid = valid;
         if !valid {
             self.finding(
@@ -2931,11 +3007,7 @@ impl<'a> Simulation<'a> {
             r.triggers_clear = false;
             r.runtime_clear = false;
         }
-        self.create_additional_entry_paths(run);
-        self.compare_messages_sent_in_sid_and_sbd(run);
-        self.try_to_calculate_all_response_paths(run);
-        self.try_to_calculate_all_first_send_paths(run);
-        self.try_to_calculate_all_trigger_paths(run, &mut None);
+        self.create_additional_entry_paths(run)
     }
 
     fn find_start_state(&mut self, run: RunId) -> Option<StateSnapshot<'a>> {
@@ -2956,18 +3028,19 @@ impl<'a> Simulation<'a> {
         behavior.states().into_iter().find(|s| s.kind() == StateKind::Reference && !s.incoming_transitions().is_empty())
     }
 
-    fn create_additional_entry_paths(&mut self, run: RunId) {
+    fn create_additional_entry_paths(&mut self, run: RunId) -> Result<(), TooManyPaths> {
         let entries = self.runs[run].entry_state_extensions.clone();
         for entry in entries {
             if Some(entry) != self.runs[run].start_state {
                 let mut path = Node::new(run, None, Some(entry), None, 1.0);
                 path.check_only = true;
                 let path = self.new_node(path);
-                self.initialize(path);
+                self.initialize(path)?;
                 self.runs[run].additional_entry_paths.push(path);
             }
             self.runs[run].states_in_tree.add(entry.iri());
         }
+        Ok(())
     }
 
     /// Interface subjects: no behavior; their answers come from the SimpleSim response definitions, if any.
@@ -3075,7 +3148,7 @@ impl<'a> Simulation<'a> {
         }
         let mut sent_in_sbd = HashSet::new();
         let mut received_in_sbd = HashSet::new();
-        self.collect_messages_in_sbd(run, &mut sent_in_sbd, &mut received_in_sbd, &mut HashSet::new());
+        self.collect_messages_in_sbd(run, &mut sent_in_sbd, &mut received_in_sbd);
         for m in sent_in_sid.iter() {
             if !sent_in_sbd.contains(m) {
                 self.finding(
@@ -3098,25 +3171,18 @@ impl<'a> Simulation<'a> {
         }
     }
 
-    fn collect_messages_in_sbd(
-        &self,
-        run: RunId,
-        sent: &mut HashSet<String>,
-        received: &mut HashSet<String>,
-        seen: &mut HashSet<RunId>,
-    ) {
-        if !seen.insert(run) {
-            return;
+    fn collect_messages_in_sbd(&self, run: RunId, sent: &mut HashSet<String>, received: &mut HashSet<String>) {
+        let mut seen: HashSet<RunId> = HashSet::new();
+        let mut todo = vec![run];
+        while let Some(x) = todo.pop() {
+            if seen.insert(x) {
+                let r = &self.runs[x];
+                todo.extend(&r.extending_subjects);
+                sent.extend(r.messages_sent_in_sbd.iter().cloned());
+                received.extend(r.messages_received_in_sbd.iter().cloned());
+            }
         }
-        let r = &self.runs[run];
-        for &e in &r.extending_subjects {
-            self.collect_messages_in_sbd(e, sent, received, seen);
-        }
-        sent.extend(r.messages_sent_in_sbd.iter().cloned());
-        received.extend(r.messages_received_in_sbd.iter().cloned());
     }
-
-    // ------------------------------------------------------------------ registering paths
 
     fn add_response_path(&mut self, run: RunId, p: PathId) {
         let path = &self.paths[p];
@@ -3204,63 +3270,92 @@ impl<'a> Simulation<'a> {
     // ------------------------------------------------------------------ what a subject answers
 
     fn response_object_for(&mut self, run: RunId, sender: &str, inquiry: &str, response: &str) -> Option<ObjId> {
-        let mut found = None;
-        let by_subject = self.runs[run].response_objects.get(&sender.to_string());
-        if let Some(by_subject) = by_subject {
-            found = by_subject.get(&inquiry.to_string()).and_then(|b| b.get(&response.to_string())).copied();
-        } else {
-            let extending = self.runs[run].extending_subjects.clone();
-            for e in extending {
-                if e == run {
-                    continue;
-                }
-                found = self.response_object_for(e, sender, inquiry, response);
-                if found.is_some() {
-                    break;
-                }
-            }
-        }
+        let found = self.ask_with_extending(
+            run,
+            &|r| match r.response_objects.get(sender) {
+                Some(by_inquiry) => Answer::Own(by_inquiry.get(inquiry).and_then(|b| b.get(response)).copied()),
+                None => Answer::AskExtending,
+            },
+            &|| {
+                let mut object = ResponseObject::new(ResponseType::Response);
+                object.average_duration = Distribution::known_zero(); // SiSi's default response time of interfaces: 0
+                object.chance = 1.0;
+                object.inquiry_message = inquiry.to_string();
+                object.response_message = response.to_string();
+                object.correspondence_subject = sender.to_string();
+                object
+            },
+        );
         if let Some(f) = found {
             self.refresh_chance_from_paths(f);
-        }
-        if found.is_none() && self.runs[run].is_interface {
-            let mut object = ResponseObject::new(ResponseType::Response);
-            object.average_duration = Distribution::known_zero(); // SiSi's default response time of interfaces: 0
-            object.chance = 1.0;
-            object.inquiry_message = inquiry.to_string();
-            object.response_message = response.to_string();
-            object.correspondence_subject = sender.to_string();
-            found = Some(self.new_object(object));
         }
         found
     }
 
-    fn first_send_object(&mut self, run: RunId, receiver: &str, message: &str) -> Option<ObjId> {
-        let mut result = None;
-        let by_message = self.runs[run].first_send_paths.get(&receiver.to_string());
-        if let Some(by_message) = by_message {
-            result = by_message.get(&message.to_string()).copied();
-        } else if self.runs[run].is_interface {
-            let mut object = ResponseObject::new(ResponseType::FirstSend);
-            object.target_subject = receiver.to_string();
-            object.response_message = message.to_string();
-            result = Some(self.new_object(object));
-        } else {
-            let extending = self.runs[run].extending_subjects.clone();
-            for e in extending {
-                if e == run {
+    /// Asks a subject for a response object, and if it has none of the kind, the subjects extending it, each with
+    /// those extending it before the next (without recursion: many subjects can extend each other in a row, and also in
+    /// a circle). An interface subject without an answer gives its default.
+    fn ask_with_extending(
+        &mut self,
+        run: RunId,
+        own: &dyn Fn(&Run<'a>) -> Answer,
+        default_of_interface: &dyn Fn() -> ResponseObject,
+    ) -> Option<ObjId> {
+        let mut asked: HashSet<RunId> = HashSet::new();
+        // the subjects whose extending subjects are being asked, with the number of those asked
+        let mut open: Vec<(RunId, usize)> = Vec::new();
+        let mut next = Some(run);
+        loop {
+            let done = if let Some(r) = next.take() {
+                match own(&self.runs[r]) {
+                    Answer::Own(Some(found)) => return Some(found),
+                    Answer::Own(None) => r,
+                    Answer::Default => return Some(self.new_object(default_of_interface())),
+                    Answer::AskExtending if self.runs[r].extending_subjects.is_empty() => r,
+                    Answer::AskExtending => {
+                        asked.insert(r);
+                        open.push((r, 0));
+                        continue;
+                    }
+                }
+            } else {
+                let (r, position) = open.last_mut()?;
+                if let Some(&e) = self.runs[*r].extending_subjects.get(*position) {
+                    *position += 1;
+                    if !asked.contains(&e) {
+                        next = Some(e);
+                    }
                     continue;
                 }
-                result = self.first_send_object(e, receiver, message);
-                if result.is_some() {
-                    break;
-                }
+                let r = *r;
+                open.pop();
+                r
+            };
+            if self.runs[done].is_interface {
+                return Some(self.new_object(default_of_interface()));
             }
         }
-        if let Some(r) = result {
-            self.refresh_chance_from_paths(r);
+    }
+
+    fn first_send_object(&mut self, run: RunId, receiver: &str, message: &str) -> Option<ObjId> {
+        let found = self.ask_with_extending(
+            run,
+            &|r| match r.first_send_paths.get(receiver) {
+                Some(by_message) => Answer::Own(by_message.get(message).copied()),
+                None if r.is_interface => Answer::Default,
+                None => Answer::AskExtending,
+            },
+            &|| {
+                let mut object = ResponseObject::new(ResponseType::FirstSend);
+                object.target_subject = receiver.to_string();
+                object.response_message = message.to_string();
+                object
+            },
+        );
+        if let Some(f) = found {
+            self.refresh_chance_from_paths(f);
         }
-        result
+        found
     }
 
     fn find_trigger_send_object(
@@ -3509,10 +3604,15 @@ impl<'a> Simulation<'a> {
     }
 
     fn try_to_calculate_all_first_send_paths(&mut self, run: RunId) {
+        // each subject once in a row, and some more: only times that change each other without end go deeper
+        if self.first_send_depth > self.runs.len() + 1000 {
+            return;
+        }
+        self.first_send_depth += 1;
         for r in self.runs[run].first_send_ids() {
             let previous = self.objects[r].average_duration.mean;
             self.try_to_calculate_chance_and_time(r);
-            if previous != self.objects[r].average_duration.mean {
+            if !java::same_double(previous, self.objects[r].average_duration.mean) {
                 let target_name = self.objects[r].target_subject.clone();
                 if let Some(target) = self.subject(&target_name)
                     && target != run
@@ -3522,6 +3622,7 @@ impl<'a> Simulation<'a> {
                 }
             }
         }
+        self.first_send_depth -= 1;
     }
 
     fn try_to_calculate_all_trigger_paths(&mut self, run: RunId, triggered_subjects: &mut Option<Vec<String>>) {
@@ -3532,7 +3633,7 @@ impl<'a> Simulation<'a> {
         for r in self.runs[run].trigger_ids() {
             let previous = self.objects[r].average_duration.mean;
             self.try_to_calculate_chance_and_time(r);
-            if previous != self.objects[r].average_duration.mean {
+            if !java::same_double(previous, self.objects[r].average_duration.mean) {
                 let target_name = self.objects[r].target_subject.clone();
                 if let Some(target) = self.subject(&target_name)
                     && self.runs[target].using_trigger
@@ -3657,6 +3758,9 @@ impl<'a> Simulation<'a> {
     fn check_all_states_and_transitions_in_a_path(&mut self, run: RunId) {
         let Some(behavior) = self.runs[run].behavior else { return };
         let r = &self.runs[run];
+        if r.too_many_paths {
+            return;
+        }
         let mut in_tree: HashSet<String> =
             r.visited_transitions.iter().chain(r.states_in_tree.iter()).cloned().collect();
         for &p in &r.additional_entry_paths {

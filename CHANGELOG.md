@@ -1,34 +1,69 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 (2026-12-27)
 
-- New: `RdfFormat::CanonicalTurtle`, a Turtle form that every PASS library writes byte for byte the same (one
-  statement per line, sorted, fixed prefixes, blank node names from their content), for git diffs and merges; and
-  `doc.content_hash()`, the SHA-256 of that form (the library's own SHA-256, no new dependency). `doc.save_in(path,
-  format)` saves to a file in a named format. A document whose blank nodes are not trees, or with a language tag
-  Turtle cannot write (such as `en_US` from RDF/XML), has no canonical form: `Error::Unwritable`. `RdfFormat` gains a variant, so a `match` over it needs the new arm.
-- Saving in RDF/XML is refused (`Error::Unwritable`, nothing written), as by the reference, if an IRI or a literal
-  contains a character XML 1.0 does not allow (U+0000–U+0008, U+000B, U+000C, U+000E–U+001F, U+FFFE, U+FFFF).
-- New: the `alps` command line (binary target of the crate): `convert` between all formats including the canonical
-  one, and `hash`.
-- New: `PassDocument::open(location)` opens a model from where it is stored and `doc.save_back()` writes it back, but
-  never over a change by someone else (`Error::ConcurrentChange`); `doc.merge_with_stored()` combines both versions.
+Several people can work on one model now: models are opened from files or servers and saved back without overwriting
+the changes of others, merged, and kept in git. Released together with the libraries for Java, Python, TypeScript and
+.NET, which give the same results. Without the new cargo feature `http`, the dependencies are those of 1.1.1.
+
+New:
+
+- `PassDocument::open(location)` opens a model from where it is stored and `doc.save_back()` writes it back, but never
+  over a change by someone else (`Error::ConcurrentChange`); `doc.merge_with_stored()` combines both versions,
+  `doc.save_as(location)` moves the document. `PassDocument::open_at` opens a location with load options;
+  `doc.location()` and `doc.has_unsaved_changes()` tell where the document is stored and whether it has changed.
   `ModelLocation` stands for the place: files (`FileLocation`), servers, or own kinds of storage by implementing it.
-  `PassDocument::open_at` opens a location with load options, `doc.save_as(location)` moves a document.
-- New: models on a server, with the cargo feature `http` (off by default; it adds the HTTP client `ureq` with the
-  operating system's TLS). `PassDocument::open("https://...")` works with triple stores that speak the SPARQL 1.1 Graph
-  Store Protocol (tested with Apache Jena Fuseki and Oxigraph) and with model files at any web address; `HttpLocation`
-  takes `Credentials`, such as a `Login`, for servers with a login.
-- New: `merge::three_way(&base, &ours, &theirs)`, a three-way merge of PASS models with conflicts
-  (`ConflictKind::Value`, `Deleted`, `Invalid`), and the command `alps merge`, usable as git's merge driver (see the
-  README).
-- New: [Getting started](docs/GETTING_STARTED.md), a tutorial whose program and output a test keeps up to date.
-- New: `doc.element_by_id_of::<Subject>(id)` finds an element of a given kind by its ID, without
-  `and_then(|e| e.cast::<...>())`.
+- Models on a server, with the cargo feature `http` (off by default; it adds the HTTP client `ureq` with the operating
+  system's TLS): `PassDocument::open("https://...")` works with triple stores that speak the SPARQL 1.1 Graph Store
+  Protocol (tested with Apache Jena Fuseki and Oxigraph) and with model files at any web address. `HttpLocation` takes
+  `Credentials`, such as a `Login`, for servers with a login.
+- `merge::three_way(&base, &ours, &theirs)`, a three-way merge of PASS models that reports conflicts
+  (`ConflictKind::Value`, `Deleted`, `Invalid`).
+- `RdfFormat::CanonicalTurtle`, a Turtle form that every PASS library writes byte for byte the same (one statement per
+  line, sorted, fixed prefixes, blank node names from their content), for git; and `doc.content_hash()`, the SHA-256 of
+  that form. A document whose blank nodes are not trees, or with a language tag Turtle cannot write (such as `en_US`
+  from RDF/XML), has no such form: `Error::Unwritable`. `doc.save_in(path, format)` saves to a file in a named format.
+- The command line `alps`, a program of the crate: `convert` between all formats, `hash`, and `merge`, which works as
+  git's merge driver (see the README).
+- `doc.element_by_id_of::<Subject>(id)` finds an element of a given kind by its ID.
+- `set_priority` on behaviors and transitions.
+- Three tutorials: [Getting started](https://github.com/I2PM/alps.rust.api/blob/main/docs/GETTING_STARTED.md),
+  [Working together](https://github.com/I2PM/alps.rust.api/blob/main/docs/WORKING_TOGETHER.md) and
+  [Checking and simulating](https://github.com/I2PM/alps.rust.api/blob/main/docs/CHECK_AND_SIMULATE.md).
+  Tests keep their code and output up to date.
+
+Changed:
+
 - New layers and behaviors get a priority number, as the PASS tools write it: layers 1, 2, ... in the order they are
   created in a process model (the highest existing number + 1), behaviors 1. Validation no longer reports
-  `layer-priority` and `behavior-priority` for models built with the library. New: `set_priority` on behaviors and
-  transitions.
+  `layer-priority` and `behavior-priority` for models built with the library.
+- **Breaking:** the enum `RdfFormat` has the new variant `CanonicalTurtle` and is `#[non_exhaustive]`: later versions
+  may add formats. If you `match` over it, add an arm `_ => ...`.
+- **Breaking:** the enums `Check` and `ViewType` are `#[non_exhaustive]` too, so that later groups of checks and views
+  break nothing. If you `match` over one of them, add an arm `_ => ...`.
+
+Fixed:
+
+- Saving in RDF/XML is refused (`Error::Unwritable`, nothing written), as by the reference, if an IRI or a literal
+  contains a character XML 1.0 does not allow (U+0000–U+0008, U+000B, U+000C, U+000E–U+001F, U+FFFE, U+FFFF). The file
+  used to be written, but no XML reader accepts it.
+
+Security (see [SECURITY.md](https://github.com/I2PM/alps.rust.api/blob/main/SECURITY.md); the same in all PASS libraries):
+
+- JSON-LD that refers to an external context is refused, because loading it contacts an address the document chooses.
+  This library never loaded one; the error now says so, and names the address.
+- Limits for files made to do harm: how much XML entities may add, how deep a document may be nested, and how many path
+  steps SiSi calculates (`SiSiSettings::max_path_steps`, `with_max_path_steps`). References to external or undefined XML
+  entities make a document unreadable.
+- Fix: a small RDF/XML file whose entities contain each other could use up the memory, and deeply nested JSON-LD the
+  stack, which ended the whole program.
+- Fix: RDF/XML that is cut off after a complete element, or has more than one root element, was read as if it were
+  complete. It is unreadable now.
+- Fix: loading was very slow, or used very much memory, for files with many invalid values, or with thousands of
+  subclasses or sub-properties in a row.
+- Fix: SiSi ran out of stack, which ended the whole program, for subjects that extend each other in a circle.
+- Fix: RDF/XML saved from a document with properties in more than 128 namespaces could not be loaded again.
+- SiSi's CSV files: texts that a spreadsheet would run as a formula start with an apostrophe.
 
 ## 1.1.1 (2026-12-16)
 

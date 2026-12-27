@@ -270,7 +270,13 @@ fn percent(v: f64) -> String {
 }
 
 fn csv(s: &str) -> String {
-    if s.contains([';', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
+    // a spreadsheet would run a text that starts like this as a formula; the apostrophe makes it a text
+    let apostrophe = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) { "'" } else { "" };
+    if s.contains([';', '"', '\n', '\r']) {
+        format!("\"{apostrophe}{}\"", s.replace('"', "\"\""))
+    } else {
+        format!("{apostrophe}{s}")
+    }
 }
 
 fn esc(s: &str) -> String {

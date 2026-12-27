@@ -13,19 +13,37 @@ The same tutorial exists for the other PASS libraries, with the same model and t
 
 ## 1. Get the library
 
-You need Rust 1.88 or later. Add the library to your project's `Cargo.toml`:
+You need Rust 1.88 or later. If you don't have it, install it with [rustup](https://rustup.rs) and its default answers.
+Then create a project and add the library to it:
+
+```sh
+cargo new pass-tutorial
+cd pass-tutorial
+cargo add --git https://github.com/I2PM/alps.rust.api --tag v1.2.0 alps-api
+```
+
+The last command adds this to the project's `Cargo.toml` (you can also write it there yourself):
 
 ```toml
 [dependencies]
-alps-api = { git = "https://github.com/I2PM/alps.rust.api", tag = "v1.1.1" }
+alps-api = { git = "https://github.com/I2PM/alps.rust.api", tag = "v1.2.0" }
 ```
 
-The crate is called `alps-api`; in code it is `alps_api`. Put the program below in `src/main.rs` and run it with
-`cargo run`. Everything it uses comes from one `use` line:
+Put the complete [program](../examples/getting_started.rs) into `src/main.rs`, in place of what is there, and run it:
+
+```sh
+cargo run
+```
+
+It saves its files in the current folder; `cargo run -- <folder>` takes another one, which must exist. The crate is
+called `alps-api`; in code it is `alps_api`. Everything the program uses from it comes from one `use` line:
 
 ```rust,ignore
 use alps_api::{LayerKind, PassDocument, StateKind, Subject, SubjectBehavior, SubjectKind, Transition};
 ```
+
+(If the build on Windows stops with *error calling dlltool*, you have Rust's GNU toolchain without its extra tools: see
+[Installation](../README.md#installation).)
 
 In a clone of this repository, the program runs with `cargo run --example getting_started -- <folder>`.
 
@@ -129,15 +147,16 @@ doc.save(folder.join("order-process.ttl"))?; // the same model in Turtle
 
 The format is taken from the file extension: `.owl`, `.rdf` and `.xml` for RDF/XML, `.ttl` for Turtle, `.jsonld` for
 JSON-LD and `.nt` for N-Triples. The `.owl` file opens in the other PASS tools, such as the
-[Visio add-in](https://github.com/I2PM/ALPS-Visio-Add-In).
+[Visio add-in](https://github.com/MatthesElstermann/ALPS-Visio-Add-In).
 
-## 5. Load a model and read it
+## 5. Open a model and read it
 
-Loading works the same for any of the formats. This walks through every subject, its states and their transitions:
+`PassDocument::open` reads any of the formats, and remembers where the model came from. This walks through every
+subject, its states and their transitions:
 
 <!-- snippet: read -->
 ```rust,ignore
-let loaded = PassDocument::load(folder.join("order-process.owl"))?;
+let loaded = PassDocument::open(folder.join("order-process.owl"))?;
 for m in loaded.process_models() {
     for subject in m.subjects() {
         let start = if subject.is_start_subject() { " (start subject)" } else { "" };
@@ -240,7 +259,7 @@ checks, switch rules off, and validate automatically on loading or saving.
 ## 8. Change the model
 
 Now connect the new state: the transition `OrderReceived` leads to it instead, and a new transition leads on to
-sending the delivery. Then validate again and save:
+sending the delivery. Then validate again and save. `save_back()` writes the model back to the file it was opened from:
 
 <!-- snippet: fix -->
 ```rust,ignore
@@ -250,16 +269,16 @@ order_received.set_target(Some(&check_stock))?;
 shop_sbd.create_transition("StockChecked", &check_stock, &send_delivery_state, None)?;
 let report = loaded.validate();
 println!("conforms: {}, issues: {}", report.conforms(), report.issues().len());
-loaded.save(folder.join("order-process.owl"))?;
+loaded.save_back()?; // to the file it was opened from
 ```
 
 ```text
 conforms: true, issues: 0
 ```
 
-The warnings are gone. Changes keep the model consistent: `set_target` replaces
-the old target in both directions of the link, and `element.delete()` removes an element with everything that only
-exists for it (a deleted state takes its transitions along, a deleted subject its behaviors and message exchanges).
+The warnings are gone. Changes keep the model consistent: `set_target` replaces the old target in both directions of
+the link, and `element.delete()` removes an element with everything that only exists for it (a deleted state takes its
+transitions along, a deleted subject its behaviors and message exchanges).
 
 ## 9. Walk through the process
 
@@ -337,13 +356,13 @@ Shop: AwaitOrder -> CheckStock -> SendDelivery -> Done
 
 ## Where to go next
 
-- **Your own models.** Load a model from the Visio add-in or another PASS tool with `PassDocument::load(path)` and
+- **[Working together on a model](WORKING_TOGETHER.md)**: several people change one model without losing anything; with
+  git, and on a server.
+- **[Checking and simulating a model](CHECK_AND_SIMULATE.md)**: what is wrong with a model from another tool, and how
+  long the process takes.
+- **Your own models.** Open a model from the Visio add-in or another PASS tool with `PassDocument::open(path)` and
   print it as in step 5. Models with several layers, extensions and interface subjects are described in the
   [README](../README.md#features).
 - **Everything else in a model.** Properties without a typed method, such as SimpleSim values or the 2D layout, are
   read and written by IRI: `state.value(alps::hasSimpleSimDurationMeanValue)`, `state.set_value(...)`,
   `subject.related(...)`. The [Quick start](../README.md#quick-start) sets such a value.
-- **Simulation and the model check.** [`alps_api::sisi`](../README.md#sisi-and-the-model-check) computes times,
-  chances and costs (SimpleSim) and runs the model check of the Visio add-in.
-- **Files from other tools.** Invalid IRIs and values are repaired or kept and reported (`doc.load_issues()`), see
-  [Features](../README.md#features).

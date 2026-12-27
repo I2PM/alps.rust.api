@@ -3,6 +3,7 @@
 //! alps.net.api's JavaMath). Rust parses decimals correctly rounded and finds the shortest round-trip digits of a
 //! double itself, so the exact arithmetic of the C# port is not needed here.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -186,6 +187,11 @@ pub(crate) fn fixed(x: f64, decimals: usize) -> String {
     if decimals > 0 { format!("{sign}{integer}.{fraction}") } else { format!("{sign}{integer}") }
 }
 
+/// `Double.compare(a, b) == 0`: NaN equals NaN.
+pub(crate) fn same_double(a: f64, b: f64) -> bool {
+    a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+}
+
 /// Math.max: NaN wins.
 pub(crate) fn max(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
@@ -290,7 +296,10 @@ impl<K: Hash + Eq + Clone, V> OrderedMap<K, V> {
         self.index.contains_key(key)
     }
 
-    pub(crate) fn get(&self, key: &K) -> Option<&V> {
+    pub(crate) fn get<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+    {
         self.index.get(key).map(|&i| &self.values[i])
     }
 
@@ -361,6 +370,12 @@ impl OrderedSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nan_is_the_same_as_nan() {
+        assert!(same_double(f64::NAN, -f64::NAN) && same_double(1.5, 1.5));
+        assert!(!same_double(0.0, -0.0) && !same_double(1.0, f64::NAN));
+    }
 
     #[test]
     fn formats_numbers_like_java() {

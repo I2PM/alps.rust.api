@@ -10,6 +10,7 @@ use crate::internal::text::cmp_ordinal;
 
 named_enum! {
     /// Groups of checks. Later versions may add groups.
+    #[non_exhaustive]
     Check {
         /// What an element must have, and how many: a transition has one source and one target state, a send
         /// transition a send condition naming the message, a behavior one initial state, and so on (SHACL shapes

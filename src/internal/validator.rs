@@ -371,7 +371,7 @@ impl Validator<'_> {
             for ns in PASS_NAMESPACES {
                 let kind = format!("{ns}{name}");
                 if let Some(&defined) = self.tables.defined_classes.get(kind.as_str())
-                    && self.state.hierarchy().is_sub_class_of(range, defined)
+                    && self.state.hierarchy().is_sub_class_of(range, &RdfTerm::iri(defined))
                 {
                     return defined;
                 }

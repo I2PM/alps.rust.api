@@ -1,5 +1,6 @@
 //! The conformance suite (alps.conformance): every model reads as the reference says, and every editing scenario
-//! writes exactly the expected statements and canonical form. The suite is found through ALPS_CONFORMANCE, else next to this repository.
+//! writes exactly the expected statements and canonical form. The suite is found through ALPS_CONFORMANCE, else next to
+//! this repository.
 
 mod common;
 
