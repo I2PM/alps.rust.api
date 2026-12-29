@@ -551,3 +551,34 @@ fn refuses_rdf_xml_for_characters_xml_does_not_allow() -> Result<()> {
     ok.serialize(RdfFormat::RdfXml, Links::AsStated)?;
     Ok(())
 }
+
+/// Tools list the behavior of an extension in the extended subject too, for tools that only know standard PASS.
+#[test]
+fn behaviors_listed_twice_belong_to_the_extension() -> Result<()> {
+    for name in ["A_Guard", "Z_Guard"] {
+        // sorted before and after the shop
+        let model = PassDocument::create("http://example.org/twice").create_process_model("M")?;
+        let customer = model.create_subject("Customer", SubjectKind::FullySpecified)?;
+        let shop = model.create_subject("Shop", SubjectKind::FullySpecified)?;
+        let order = model.create_message_specification("Order")?;
+        let c = customer.create_base_behavior("SBD_Customer")?;
+        let (c1, c2) = (c.create_state("C1", StateKind::Send)?, c.create_state("C2", StateKind::Do)?);
+        c.create_transition("Send", &c1, &c2, None)?.set_message(Some(&shop), Some(&order))?;
+        let guard = model.create_subject(name, SubjectKind::GuardExtension)?;
+        guard.set_extended_subject(Some(&shop))?;
+        let behavior = guard.create_behavior("SBD_Guard", BehaviorKind::Guard)?;
+        shop.add_related("http://www.i2pm.net/standard-pass-ont#containsBehavior", &behavior)?;
+        assert_eq!(behavior.subject(), Some(guard));
+        assert_eq!(shop.behaviors(), vec![behavior.clone()]);
+
+        let (g1, g2) = (behavior.create_state("G1", StateKind::Receive)?, behavior.create_state("G2", StateKind::Do)?);
+        behavior.create_transition("Receive", &g1, &g2, None)?.set_message(Some(&customer), Some(&order))?;
+        assert_eq!(model.message_exchanges().len(), 1, "the exchange with the shop serves the guard too");
+        let snap = model.snapshot();
+        let receive = snap.subject("Shop").unwrap().behaviors()[0].transitions()[0];
+        let sends = snap.matching_sends(&receive);
+        assert_eq!(sends.iter().map(|t| t.id()).collect::<Vec<_>>(), [Some("Send")]);
+        assert_eq!(snap.matching_receives(&sends[0]).len(), 1);
+    }
+    Ok(())
+}

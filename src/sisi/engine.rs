@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::kinds::{StateKind, SubjectKind, TransitionKind};
+use crate::kinds::{BehaviorKind, StateKind, SubjectKind, TransitionKind};
 use crate::sisi::data::{self, CostDistribution, Distribution};
 use crate::sisi::java::{self, OrderedMap, OrderedSet};
 use crate::sisi::mini_xml;
@@ -618,6 +618,25 @@ impl<'a> Simulation<'a> {
                         "Note: {name} is an extension behavior. It is checked from all its entry points (state \
                          extensions with outgoing transitions), but its runtime is not meaningful. For a simulation, \
                          change the base behavior instead."
+                    ),
+                );
+            }
+            if subject.kind() == SubjectKind::GuardExtension {
+                continue;
+            }
+            for b in subject.behaviors() {
+                // guards of a guard extension are reported there, even if the extended subject lists them too
+                if b.kind() != BehaviorKind::Guard || b.subject() != Some(subject) {
+                    continue;
+                }
+                guard_found = true;
+                self.finding(
+                    s,
+                    Severity::Note,
+                    None,
+                    format!(
+                        "Note: {} is a guard behavior of {name}. Its runtime is not part of the runtime of the subject.",
+                        name_of(Some(*b))
                     ),
                 );
             }
@@ -3146,9 +3165,9 @@ impl<'a> Simulation<'a> {
                 received_in_sid.add(&name_of(Some(*m)));
             }
         }
-        let mut sent_in_sbd = HashSet::new();
-        let mut received_in_sbd = HashSet::new();
-        self.collect_messages_in_sbd(run, &mut sent_in_sbd, &mut received_in_sbd);
+        let mut sent_in_sbd: HashSet<String> = self.runs[run].messages_sent_in_sbd.iter().cloned().collect();
+        let mut received_in_sbd: HashSet<String> = self.runs[run].messages_received_in_sbd.iter().cloned().collect();
+        self.collect_messages(run, &mut sent_in_sbd, &mut received_in_sbd);
         for m in sent_in_sid.iter() {
             if !sent_in_sbd.contains(m) {
                 self.finding(
@@ -3171,15 +3190,28 @@ impl<'a> Simulation<'a> {
         }
     }
 
-    fn collect_messages_in_sbd(&self, run: RunId, sent: &mut HashSet<String>, received: &mut HashSet<String>) {
+    /// The messages sent and received in the behaviors of the subject except the simulated one (guards and macros, for
+    /// example) and in those of the subjects extending it, read from the model: they may not be simulated yet, or never.
+    fn collect_messages(&self, run: RunId, sent: &mut HashSet<String>, received: &mut HashSet<String>) {
         let mut seen: HashSet<RunId> = HashSet::new();
         let mut todo = vec![run];
         while let Some(x) = todo.pop() {
             if seen.insert(x) {
                 let r = &self.runs[x];
                 todo.extend(&r.extending_subjects);
-                sent.extend(r.messages_sent_in_sbd.iter().cloned());
-                received.extend(r.messages_received_in_sbd.iter().cloned());
+                for b in r.subject.iter().flat_map(|s| s.behaviors()) {
+                    if x == run && r.behavior == Some(b) {
+                        continue;
+                    }
+                    for t in b.transitions() {
+                        let message = || name_of(t.message_type().map(|m| *m));
+                        match t.kind() {
+                            TransitionKind::Send => sent.insert(message()),
+                            TransitionKind::Receive => received.insert(message()),
+                            _ => false,
+                        };
+                    }
+                }
             }
         }
     }

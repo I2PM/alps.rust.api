@@ -627,7 +627,8 @@ impl SubjectBehavior {
         self.read(|s, n| s.behavior_kind(n))
     }
 
-    /// The subject the behavior belongs to.
+    /// The subject the behavior belongs to. Tools also list the behavior of an extension in the subject it extends, for
+    /// tools that only know standard PASS: it belongs to the extension then.
     pub fn subject(&self) -> Option<Subject> {
         let node = self.read(|s, n| s.behavior_subject(n));
         self.wrap_one(node)

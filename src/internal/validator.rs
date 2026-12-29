@@ -500,13 +500,13 @@ impl Validator<'_> {
             transitions.iter().filter(|t| st.transition_kind(t) == TransitionKind::Send).collect();
         let receives: Vec<&RdfTerm> =
             transitions.iter().filter(|t| st.transition_kind(t) == TransitionKind::Receive).collect();
-        let sent: Vec<Communication> = sends.iter().filter_map(|t| self.communication(t)).collect();
-        let received: Vec<Communication> = receives.iter().filter_map(|t| self.communication(t)).collect();
+        let sent: Vec<Communication> = sends.iter().flat_map(|t| self.communications(t)).collect();
+        let received: Vec<Communication> = receives.iter().flat_map(|t| self.communications(t)).collect();
 
         for tr in &sends {
             if let Some(c) = self.communication(tr)
                 && !st.behaviors(&c.partner).is_empty()
-                && !self.matches(&c.partner, &c.subject, &c.message, &received)
+                && !self.matched(tr, &received)
             {
                 let message = format!(
                     "sends {} to {}, whose behaviors never receive it from {}",
@@ -520,7 +520,7 @@ impl Validator<'_> {
         for tr in &receives {
             if let Some(c) = self.communication(tr)
                 && !st.behaviors(&c.partner).is_empty()
-                && !self.matches(&c.partner, &c.subject, &c.message, &sent)
+                && !self.matched(tr, &sent)
             {
                 let message = format!(
                     "receives {} from {}, whose behaviors never send it to {}",
@@ -589,6 +589,23 @@ impl Validator<'_> {
         let partner = st.transition_partner(tr)?;
         let message = st.transition_message_type(tr)?;
         Some(Communication { subject, partner, message })
+    }
+
+    /// The same for every subject that lists the behavior: an extension and the subject it extends may both do.
+    fn communications(&self, tr: &RdfTerm) -> Vec<Communication> {
+        let st = self.state;
+        let (Some(b), Some(partner), Some(message)) =
+            (st.enclosing_behavior(tr), st.transition_partner(tr), st.transition_message_type(tr))
+        else {
+            return Vec::new();
+        };
+        let owners = st.behavior_owners(&b).into_iter();
+        owners.map(|subject| Communication { subject, partner: partner.clone(), message: message.clone() }).collect()
+    }
+
+    /// Whether the partner of a transition has a transition for the same message with one of the transition's subjects.
+    fn matched(&self, tr: &RdfTerm, list: &[Communication]) -> bool {
+        self.communications(tr).iter().any(|c| self.matches(&c.partner, &c.subject, &c.message, list))
     }
 
     fn matches(&self, subject: &RdfTerm, partner: &RdfTerm, message: &RdfTerm, list: &[Communication]) -> bool {

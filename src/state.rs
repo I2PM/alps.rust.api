@@ -837,15 +837,37 @@ impl State {
         kind
     }
 
+    /// The subject a behavior belongs to. Tools also list the behavior of an extension in the subject it extends, for
+    /// tools that only know standard PASS: it belongs to the extension then.
     pub(crate) fn behavior_subject(&self, b: &RdfTerm) -> Option<RdfTerm> {
+        let owners = self.behavior_owners(b);
+        if owners.len() < 2 {
+            return owners.into_iter().next();
+        }
+        let extended: Vec<RdfTerm> =
+            owners.iter().filter_map(|s| self.extended_subject(s).filter(|e| e != s)).collect();
+        let mut outermost: Vec<&RdfTerm> = owners.iter().filter(|s| !extended.contains(s)).collect();
+        if outermost.is_empty() {
+            outermost = owners.iter().collect(); // subjects extending each other
+        }
+        outermost.iter().find(|s| self.is_extension(s)).or(outermost.first()).map(|s| (*s).clone())
+    }
+
+    fn is_extension(&self, s: &RdfTerm) -> bool {
+        matches!(
+            self.subject_kind(s),
+            SubjectKind::Extension | SubjectKind::GuardExtension | SubjectKind::MacroExtension
+        ) || self.extended_subject(s).is_some()
+    }
+
+    /// All subjects that list a behavior: an extension and the subject it extends may both do.
+    pub(crate) fn behavior_owners(&self, b: &RdfTerm) -> Vec<RdfTerm> {
         let f = only!(Subject);
         Self::union([
             self.objects(b, sp::belongsTo, f),
             self.subjects(b, sp::containsBehavior, f),
             self.subjects(b, sp::containsBaseBehavior, f),
         ])
-        .into_iter()
-        .next()
     }
 
     pub(crate) fn states(&self, b: &RdfTerm) -> Vec<RdfTerm> {
@@ -1139,14 +1161,20 @@ impl State {
             message,
         );
         self.set_link(&condition, if send { sp::requiresMessageSentTo } else { sp::requiresMessageSentFrom }, partner);
-        let own = self.enclosing_behavior(tr).and_then(|b| self.behavior_subject(&b));
+        let behavior = self.enclosing_behavior(tr);
+        let own = behavior.as_ref().and_then(|b| self.behavior_subject(b));
         let mut exchange = None;
         if let (Some(own), Some(partner), Some(message)) = (own, partner, message) {
-            exchange = Some(if send {
-                self.find_or_create_exchange(&own, partner, message)?
-            } else {
-                self.find_or_create_exchange(partner, &own, message)?
+            // a message exchange of another subject listing the behavior (the extended one) serves as well
+            let mut owners = vec![own.clone()];
+            owners.extend(behavior.iter().flat_map(|b| self.behavior_owners(b)));
+            exchange = owners.iter().find_map(|s| {
+                if send { self.find_exchange(s, partner, message) } else { self.find_exchange(partner, s, message) }
             });
+            if exchange.is_none() {
+                let (sender, receiver) = if send { (&own, partner) } else { (partner, &own) };
+                exchange = Some(self.create_exchange(sender, receiver, message)?);
+            }
         }
         self.set_link(&condition, sp::requiresPerformedMessageExchange, exchange.as_ref());
         Ok(())
@@ -1190,14 +1218,14 @@ impl State {
         self.string_of(node, sp::hasModelComponentID).unwrap_or_else(|| node.value().to_string())
     }
 
-    fn find_or_create_exchange(&mut self, sender: &RdfTerm, receiver: &RdfTerm, message: &RdfTerm) -> Result<RdfTerm> {
-        for e in self.outgoing_exchanges(sender) {
-            if self.exchange_receiver(&e).as_ref() == Some(receiver)
-                && self.exchange_message_type(&e).as_ref() == Some(message)
-            {
-                return Ok(e);
-            }
-        }
+    fn find_exchange(&self, sender: &RdfTerm, receiver: &RdfTerm, message: &RdfTerm) -> Option<RdfTerm> {
+        self.outgoing_exchanges(sender).into_iter().find(|e| {
+            self.exchange_receiver(e).as_ref() == Some(receiver)
+                && self.exchange_message_type(e).as_ref() == Some(message)
+        })
+    }
+
+    fn create_exchange(&mut self, sender: &RdfTerm, receiver: &RdfTerm, message: &RdfTerm) -> Result<RdfTerm> {
         // create it where the sending subject lives, preferring its layer over the whole model (a stable sort)
         let mut homes: Vec<(usize, RdfTerm)> = self
             .containers(sender)

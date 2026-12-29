@@ -471,7 +471,7 @@ locally. The rules are specified in alps.conformance's
 
 `tests/conformance.rs` checks the library against the shared conformance suite,
 [alps.conformance](https://github.com/I2PM/alps.conformance) (found next to this repository or through
-`ALPS_CONFORMANCE`): for each of its 81 models every file of the suite (load issues, reading, snapshot, validation,
+`ALPS_CONFORMANCE`): for each of its 83 models every file of the suite (load issues, reading, snapshot, validation,
 and SiSi's subjects, end states, findings and both model checks, the canonical form and the content hash), the
 statements and canonical form every editing scenario saves, and the result and conflicts of every merge case.
 Every file is compared byte for byte. `tests/real_models.rs` does the same for folders of real models (see the

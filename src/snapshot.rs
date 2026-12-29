@@ -253,6 +253,8 @@ pub(crate) struct BehaviorData {
     pub(crate) kind: Option<BehaviorKind>,
     pub(crate) priority: Option<i32>,
     pub(crate) subject: Option<usize>,
+    /// All subjects that list the behavior: an extension and the subject it extends may both do.
+    pub(crate) owners: Vec<usize>,
     pub(crate) states: Vec<usize>,
     pub(crate) transitions: Vec<usize>,
     pub(crate) initial_state: Option<usize>,
@@ -494,6 +496,7 @@ impl ProcessSnapshot {
                 }),
                 1 => Detail::Behavior(BehaviorData {
                     subject: one(subject, state.behavior_subject(node)),
+                    owners: all(subject, state.behavior_owners(node)),
                     states: all(st, state.states(node)),
                     transitions: all(transition, state.transitions(node)),
                     initial_state: one(st, state.initial_state(node)),
@@ -543,6 +546,7 @@ impl ProcessSnapshot {
                 }
                 (Detail::Behavior(d), Detail::Behavior(l)) => {
                     d.subject = l.subject;
+                    d.owners = l.owners;
                     d.states = l.states;
                     d.transitions = l.transitions;
                     d.initial_state = l.initial_state;
@@ -649,16 +653,19 @@ impl ProcessSnapshot {
     }
 
     fn counterparts<'a>(&'a self, t: &TransitionSnapshot<'a>, kind: TransitionKind) -> Vec<TransitionSnapshot<'a>> {
-        let own = t.behavior().and_then(|b| b.subject());
-        let (Some(partner), Some(message), Some(own)) = (t.partner(), t.message_type(), own) else {
+        let own = t.behavior().map(|b| b.owners()).unwrap_or_default();
+        let (Some(partner), Some(message)) = (t.partner(), t.message_type()) else {
             return Vec::new();
         };
+        if own.is_empty() {
+            return Vec::new();
+        }
         let mut result = Vec::new();
         for b in partner.behaviors() {
             for other in b.transitions() {
                 if other.kind() == kind
                     && other.message_type() == Some(message)
-                    && other.partner().is_none_or(|p| same_subject(p, own))
+                    && other.partner().is_none_or(|p| own.iter().any(|s| same_subject(p, *s)))
                 {
                     result.push(other);
                 }
@@ -999,9 +1006,14 @@ impl<'a> SubjectBehaviorSnapshot<'a> {
         self.d().priority
     }
 
-    /// The subject the behavior belongs to.
+    /// The subject the behavior belongs to (the extension, if the subject it extends lists the behavior too).
     pub fn subject(&self) -> Option<SubjectSnapshot<'a>> {
         self.0.one(self.d().subject, SubjectSnapshot)
+    }
+
+    /// All subjects that list the behavior: an extension and the subject it extends may both do.
+    fn owners(&self) -> Vec<SubjectSnapshot<'a>> {
+        self.0.list(&self.d().owners, SubjectSnapshot)
     }
 
     /// The states of the behavior.
