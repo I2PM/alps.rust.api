@@ -594,7 +594,7 @@ pub mod standard_pass {
     pub const SendTypeStandard: &str = "http://www.i2pm.net/standard-pass-ont#SendTypeStandard";
 }
 
-/// IRIs of the Abstract Layered PASS (ALPS) ontology (ALPS_ont_v_0.9.0.owl), named like their local names.
+/// IRIs of the Abstract Layered PASS (ALPS) ontology (ALPS_ont_v_0.9.1.owl), named like their local names.
 #[allow(non_upper_case_globals)]
 pub mod alps {
     /// Namespace IRI.
@@ -677,6 +677,12 @@ pub mod alps {
     /// DC transition: when the data of the object meets the conditions, the object counts as being in the target state and its rules apply.
     pub const DataConditionPOLTransition: &str = "http://www.imi.kit.edu/abstract-pass-ont#DataConditionPOLTransition";
 
+    /// A time transition that fires when a point in time (a deadline: date, optionally with time) is reached, independent of when the state it leaves was entered.
+    pub const DeadlineTimerTransition: &str = "http://www.imi.kit.edu/abstract-pass-ont#DeadlineTimerTransition";
+
+    /// The condition of a deadline timer transition: the deadline (hasDeadline) is reached.
+    pub const DeadlineTimerTransitionCondition: &str = "http://www.imi.kit.edu/abstract-pass-ont#DeadlineTimerTransitionCondition";
+
     /// An explicitly defined, named POL state.
     pub const DefinedPOLState: &str = "http://www.imi.kit.edu/abstract-pass-ont#DefinedPOLState";
 
@@ -731,6 +737,9 @@ pub mod alps {
     /// A guard receive is a special receive state on an extension-(guard)-layer with higher priority.
     pub const GuardReceiveState: &str = "http://www.imi.kit.edu/abstract-pass-ont#GuardReceiveState";
 
+    /// How a guard behavior that guards only individual states handles a message that would trigger it (the message of its guard receive state) while the subject is in a state that the guard does not guard.
+    pub const InactiveGuardTriggerHandlingStrategy: &str = "http://www.imi.kit.edu/abstract-pass-ont#InactiveGuardTriggerHandlingStrategy";
+
     /// The state in which the lifecycle of an object begins (one per lifecycle).
     pub const InitialPOLState: &str = "http://www.imi.kit.edu/abstract-pass-ont#InitialPOLState";
 
@@ -782,6 +791,9 @@ pub mod alps {
     /// `PrecedenceTransitionType`
     pub const PrecedenceTransitionType: &str = "http://www.imi.kit.edu/abstract-pass-ont#PrecedenceTransitionType";
 
+    /// A time transition condition whose time value (duration, frequency or deadline) is not fixed in the model but determined at runtime, e.g.
+    pub const RuntimeDeterminedTimeTransitionCondition: &str = "http://www.imi.kit.edu/abstract-pass-ont#RuntimeDeterminedTimeTransitionCondition";
+
     /// `Simple2DVisualizationPathPoint`
     pub const Simple2DVisualizationPathPoint: &str = "http://www.imi.kit.edu/abstract-pass-ont#Simple2DVisualizationPathPoint";
 
@@ -809,7 +821,7 @@ pub mod alps {
     /// IF A THEN B MUST COME An abstract transition arc that denotes that the target state or state group must also be visited IF the origin state or state group was executed.
     pub const TriggerDoTransition: &str = "http://www.imi.kit.edu/abstract-pass-ont#TriggerDoTransition";
 
-    /// Declarative (ALPS) POL transition with the meaning of a TriggerTransitionType, applied to the lifecycle of the object: if the object was in the source state, it must also reach the target state; be...
+    /// Declarative (ALPS) POL transition with the meaning of a TriggerTransitionType, applied to the lifecycle of the object: if the object was in the source state, it must also reach the target state.
     pub const TriggerPOLTransition: &str = "http://www.imi.kit.edu/abstract-pass-ont#TriggerPOLTransition";
 
     /// IF A THEN B MUST COME An abstract receive transition arc that denotes that the target state or state group must also be visited IF the origin state or state group was executed.
@@ -843,6 +855,9 @@ pub mod alps {
 
     /// `hasCommunicationRestriction`
     pub const hasCommunicationRestriction: &str = "http://www.imi.kit.edu/abstract-pass-ont#hasCommunicationRestriction";
+
+    /// For a guard behavior that guards only individual states (guardsState instead of guardsBehavior): what happens to a message that would trigger the guard while the subject is in a state that the guar...
+    pub const hasInactiveGuardTriggerHandling: &str = "http://www.imi.kit.edu/abstract-pass-ont#hasInactiveGuardTriggerHandling";
 
     /// `hasIncomingPOLTransition`
     pub const hasIncomingPOLTransition: &str = "http://www.imi.kit.edu/abstract-pass-ont#hasIncomingPOLTransition";
@@ -915,6 +930,9 @@ pub mod alps {
     /// The unit of a numeric data field (e.g.
     pub const hasDataUnit: &str = "http://www.imi.kit.edu/abstract-pass-ont#hasDataUnit";
 
+    /// The point in time at which a deadline timer transition fires: a date (xsd:date) or a date with a time (xsd:dateTime).
+    pub const hasDeadline: &str = "http://www.imi.kit.edu/abstract-pass-ont#hasDeadline";
+
     /// The default value of a data field, typed with the datatype of the field (therefore no range).
     pub const hasDefaultValue: &str = "http://www.imi.kit.edu/abstract-pass-ont#hasDefaultValue";
 
@@ -944,6 +962,9 @@ pub mod alps {
 
     /// `hasRelative2D_Width`
     pub const hasRelative2D_Width: &str = "http://www.imi.kit.edu/abstract-pass-ont#hasRelative2D_Width";
+
+    /// Name or description of the runtime value that determines the duration, frequency or deadline of a time transition, e.g.
+    pub const hasRuntimeTimeValue: &str = "http://www.imi.kit.edu/abstract-pass-ont#hasRuntimeTimeValue";
 
     /// The simple 2d information is meant only as a bare minimum to arange subject and states on 2D plain in relative/normalized values \[0.0&lt;value&lt;1\]
     pub const hasSimpleRelative2DVisualisationDataProperty: &str = "http://www.imi.kit.edu/abstract-pass-ont#hasSimpleRelative2DVisualisationDataProperty";
@@ -1037,4 +1058,12 @@ pub mod alps {
 
     /// True if the unary test applies to the number of elements of a list data field (count(field)) instead of its value.
     pub const testsElementCount: &str = "http://www.imi.kit.edu/abstract-pass-ont#testsElementCount";
+
+    // ---------------------------------------------------------------- Named individuals
+
+    /// A message that would trigger the guard while it is inactive is discarded.
+    pub const InactiveGuardTriggerHandling_Drop: &str = "http://www.imi.kit.edu/abstract-pass-ont#InactiveGuardTriggerHandling-Drop";
+
+    /// A message that would trigger the guard while it is inactive stays in the input pool and triggers the guard as soon as the subject is in a guarded state again.
+    pub const InactiveGuardTriggerHandling_Keep: &str = "http://www.imi.kit.edu/abstract-pass-ont#InactiveGuardTriggerHandling-Keep";
 }

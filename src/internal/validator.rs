@@ -272,7 +272,7 @@ impl Validator<'_> {
                 continue;
             }
             let message = format!(
-                "{}: is typed {}, which Standard PASS 1.1.0 and ALPS 0.9.0 do not define (in the namespace <{}>)",
+                "{}: is typed {}, which Standard PASS 1.1.0 and ALPS 0.9.1 do not define (in the namespace <{}>)",
                 self.describe_iri(s.value()),
                 jena_local_name(o.value()),
                 jena_namespace(o.value())

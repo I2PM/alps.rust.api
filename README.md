@@ -434,7 +434,7 @@ locally. The rules are specified in alps.conformance's
 - Three-way merge of models with conflicts, also as git's merge driver (`alps merge`).
 - Typed views for process models, layers, subjects, behaviors, states, transitions, conditions, message
   specifications and message exchanges, with kinds (enums) instead of a type per ontology class.
-- Reading through inference over the Standard PASS 1.1.0 and ALPS 0.9.0 ontologies (class and property
+- Reading through inference over the Standard PASS 1.1.0 and ALPS 0.9.1 ontologies (class and property
   hierarchies, inverse properties), so links read from both ends. The hierarchies are closed in advance, so every
   conclusion follows from one statement: editing adds the conclusions of a new statement and withdraws those of a
   removed one that nothing else supports, instead of recomputing (creating and deleting 1,000 states takes well under
