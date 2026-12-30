@@ -806,16 +806,16 @@ pub mod alps {
     /// `SystemInterfaceSubject`
     pub const SystemInterfaceSubject: &str = "http://www.imi.kit.edu/abstract-pass-ont#SystemInterfaceSubject";
 
-    /// A MUST-COME-BEFORE B AND IF A THAN B MUST COME An abstract transition Arc, that denotes that a target state must also be visited IF the origin State was executed.
+    /// IF A THEN B MUST COME An abstract transition arc that denotes that the target state or state group must also be visited IF the origin state or state group was executed.
     pub const TriggerDoTransition: &str = "http://www.imi.kit.edu/abstract-pass-ont#TriggerDoTransition";
 
     /// Declarative (ALPS) POL transition with the meaning of a TriggerTransitionType, applied to the lifecycle of the object: if the object was in the source state, it must also reach the target state; be...
     pub const TriggerPOLTransition: &str = "http://www.imi.kit.edu/abstract-pass-ont#TriggerPOLTransition";
 
-    /// A MUST-COME-BEFORE B AND IF A THAN B MUST COME An abstract receive transition arc, that denotes that a target state must also be visited IF the origin State was executed.
+    /// IF A THEN B MUST COME An abstract receive transition arc that denotes that the target state or state group must also be visited IF the origin state or state group was executed.
     pub const TriggerReceiveTransition: &str = "http://www.imi.kit.edu/abstract-pass-ont#TriggerReceiveTransition";
 
-    /// A MUST-COME-BEFORE B AND IF A THAN B MUST COME An abstract send transition arc, that denotes that a target state must also be visited IF the origin State was executed.
+    /// IF A THEN B MUST COME An abstract send transition arc that denotes that the target state or state group must also be visited IF the origin state or state group was executed.
     pub const TriggerSendTransition: &str = "http://www.imi.kit.edu/abstract-pass-ont#TriggerSendTransition";
 
     /// `TriggerTransitionType`
@@ -893,6 +893,9 @@ pub mod alps {
 
     /// `abstractLayerDataPropertie`
     pub const abstractLayerDataPropertie: &str = "http://www.imi.kit.edu/abstract-pass-ont#abstractLayerDataPropertie";
+
+    /// Denotes whether an implementing model may add guards that can interrupt the implementation of this state, behavior or subject.
+    pub const additionalGuardsAllowed: &str = "http://www.imi.kit.edu/abstract-pass-ont#additionalGuardsAllowed";
 
     /// `ALPSDataProperty`
     pub const ALPSDataProperty: &str = "http://www.imi.kit.edu/abstract-pass-ont#ALPSDataProperty";
