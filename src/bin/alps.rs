@@ -6,17 +6,21 @@
 //! hash FILE...                                      prints each file's content hash and name
 //! merge BASE OURS THEIRS [--output OUT] [--path P] [--format F]
 //!                                                    three-way merge; writes OURS (or OUT), conflicts on stderr
+//! verify SPEC... IMPL [--spec-model NAME] [--impl-model NAME] [--without-layer NAME] [--strict] [--json]
+//!                                                    checks whether IMPL keeps the rules of its specifications
 //! ```
 //!
 //! The exit code is 0 on success, 1 if a file could not be read or written (or a merge has conflicts), and 2 for
-//! wrong arguments. Lines end with a line feed on every system, as in the other PASS libraries' command lines.
+//! wrong arguments. `verify` has those of alps-verification (Java): 0 valid, 1 not valid, 3 not fully checked, 2 wrong
+//! arguments or an unreadable file. Lines end with a line feed on every system, as in the other PASS libraries' command lines.
 
 use std::io::Write;
 use std::process::ExitCode;
 
 use std::path::Path;
 
-use alps_api::{Links, ParseOptions, PassDocument, RdfFormat, SaveOptions, merge};
+use alps_api::verification::{self, Mode, VerificationReport, VerificationResult};
+use alps_api::{Error, Links, ParseOptions, PassDocument, ProcessModel, RdfFormat, SaveOptions, merge};
 
 const USAGE: &str = "\
 Usage:
@@ -34,6 +38,11 @@ Usage:
       OURS's extension, where .ttl means canonical Turtle. An empty file is a model without statements.
       Conflicts are listed on stderr and, in Turtle, as comments at the top of the file.
       Exit code 0: merged without conflicts; 1: conflicts (the result is still written) or an error.
+  verify SPEC... IMPL [--spec-model NAME] [--impl-model NAME] [--without-layer NAME] [--strict] [--json]
+      Checks whether the model in IMPL keeps the rules of the abstract models (specifications) it
+      implements. NAME is an IRI, ID or label; model names are needed for files with several models.
+      --spec-model and --without-layer can be given several times. --strict: what no model describes is
+      an error. Exit codes: 0 valid, 1 not valid, 3 not fully checked, 2 wrong use or unreadable file.
 ";
 
 fn main() -> ExitCode {
@@ -76,6 +85,7 @@ fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         "convert" => convert(&args[1..], out).map(|()| 0),
         "hash" => hash(&args[1..], out).map(|()| 0),
         "merge" => merge(&args[1..], err),
+        "verify" => verify(&args[1..], out, err),
         other => Err(Failure::Usage(format!("unknown command: {other}"))),
     };
     let _ = out.flush();
@@ -191,6 +201,118 @@ fn merge(args: &[String], err: &mut dyn Write) -> Result<u8, Failure> {
         let _ = writeln!(err, "Conflict: {c}");
     }
     Ok(if result.is_clean() { 0 } else { 1 })
+}
+
+/// `verify` with the options and exit codes of alps-verification (Java).
+fn verify(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<u8, Failure> {
+    let (mut files, mut spec_models, mut without): (Vec<&str>, Vec<&str>, Vec<&str>) = Default::default();
+    let mut impl_model: Option<&str> = None;
+    let (mut mode, mut json) = (Mode::OpenWorld, false);
+    let mut i = 0;
+    while i < args.len() {
+        let option = args[i].as_str();
+        match option {
+            "--strict" => mode = Mode::Strict,
+            "--json" => json = true,
+            "--spec-model" | "--impl-model" | "--without-layer" => {
+                i += 1;
+                let Some(name) = args.get(i) else { return Err(Failure::Usage(format!("{option} needs a name"))) };
+                match option {
+                    "--spec-model" => spec_models.push(name),
+                    "--impl-model" => impl_model = Some(name),
+                    _ => without.push(name),
+                }
+            }
+            a if a.starts_with("--") => return Err(Failure::Usage(format!("unknown option: {a}"))),
+            a => files.push(a),
+        }
+        i += 1;
+    }
+    if files.len() < 2 {
+        return Err(Failure::Usage("verify needs SPEC and IMPL".into()));
+    }
+    let reports = match verify_files(&files, &spec_models, impl_model, mode, &without) {
+        Ok(reports) => reports,
+        Err(e) => {
+            let _ = writeln!(err, "Error: {e}");
+            return Ok(2);
+        }
+    };
+    let text = |r: &VerificationReport| if json { r.to_json() } else { r.to_string() }.trim_end().to_string();
+    let texts: Vec<String> = reports.iter().map(text).collect();
+    match &texts[..] {
+        [one] => writeln!(out, "{one}")?,
+        _ if json => writeln!(out, "[{}]", texts.join(",\n"))?,
+        _ => writeln!(out, "{}", texts.join("\n\n"))?,
+    }
+    // The worst result counts.
+    Ok(if reports.iter().any(|r| r.result() == VerificationResult::NotValid) {
+        1
+    } else if reports.iter().all(|r| r.result() == VerificationResult::Valid) {
+        0
+    } else {
+        3
+    })
+}
+
+fn verify_files(
+    files: &[&str],
+    spec_models: &[&str],
+    impl_model: Option<&str>,
+    mode: Mode,
+    without: &[&str],
+) -> alps_api::Result<Vec<VerificationReport>> {
+    let mut documents: Vec<(&str, PassDocument)> = Vec::new();
+    for &file in files {
+        if !documents.iter().any(|(name, _)| *name == file) {
+            documents.push((file, PassDocument::open(file)?));
+        }
+    }
+    let (last, specs) = files.split_last().expect("at least two files");
+    let of = |file: &str| documents.iter().find(|(name, _)| *name == file).map(|(_, d)| d.clone());
+    let implementation = of(last).expect("every file was opened");
+    let specs: Vec<PassDocument> =
+        documents.iter().filter(|(name, _)| specs.contains(name)).map(|(_, d)| d.clone()).collect();
+    let specifications = specifications(&specs, spec_models)?;
+    verification::verify_all(&specifications, &verification::choose(&implementation, impl_model)?, mode, without)
+}
+
+/// The named models of the files; a file with only one model needs no name.
+fn specifications(documents: &[PassDocument], names: &[&str]) -> alps_api::Result<Vec<ProcessModel>> {
+    if let ([one], [] | [_]) = (documents, names) {
+        return Ok(vec![verification::choose(one, names.first().copied())?]);
+    }
+    let mut result: Vec<ProcessModel> = Vec::new();
+    let mut unused: Vec<&str> = Vec::new();
+    for name in names {
+        if !unused.contains(name) {
+            unused.push(name);
+        }
+    }
+    for document in documents {
+        let mut chosen = Vec::new();
+        for name in names {
+            let has_name = |m: &ProcessModel| {
+                m.iri() == *name || m.id().as_deref() == Some(name) || m.labels().iter().any(|(_, l)| l == name)
+            };
+            if document.process_models().iter().any(has_name) {
+                chosen.push(verification::choose(document, Some(name))?);
+                unused.retain(|n| n != name);
+            }
+        }
+        if chosen.is_empty() {
+            chosen.push(verification::choose(document, None)?);
+        }
+        for m in chosen {
+            if !result.contains(&m) {
+                result.push(m);
+            }
+        }
+    }
+    if !unused.is_empty() {
+        return Err(Error::InvalidArgument(format!("No such process model: [{}]", unused.join(", "))));
+    }
+    Ok(result)
 }
 
 /// Loads a merge input; an empty file is an empty document (no statement at all), a file without a known extension

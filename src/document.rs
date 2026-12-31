@@ -13,7 +13,7 @@ use crate::issues::{IriHandling, Links, LoadIssue, LoadOptions, ParseOptions, Rd
 use crate::location::{FileLocation, ModelLocation, location_of};
 use crate::merge::{self, MergeResult};
 use crate::state::{State, any};
-use crate::term::RdfTerm;
+use crate::term::{RdfTerm, RdfTriple};
 use crate::validation::{ValidationOptions, ValidationReport};
 use crate::vocabulary::{alps, standard_pass as sp};
 
@@ -313,13 +313,7 @@ impl PassDocument {
             let shown = if name.is_empty() { "a document" } else { &name };
             log::warn!("Loaded {shown} with {} issue(s); first: {}", issues.len(), first.message());
         }
-        let mut declared: Vec<&str> = raw
-            .subjects_iter(&RdfTerm::iri(RDF_TYPE), &RdfTerm::iri(&format!("{OWL}Ontology")))
-            .filter(|s| s.is_iri())
-            .map(RdfTerm::value)
-            .collect();
-        crate::internal::text::sort_ordinal(&mut declared);
-        let doc_base = declared.first().map_or(base_iri.clone(), |s| s.to_string());
+        let doc_base = declared_base(&raw).unwrap_or(base_iri);
         let doc = PassDocument::new(raw, doc_base, issues, Vec::new());
         doc.storage().strict_iris = !repair;
         if let Some(validation) = &options.validation {
@@ -383,6 +377,19 @@ impl PassDocument {
     /// inferences and the views follow it.
     pub fn remove_statement(&self, subject: &RdfTerm, predicate: &RdfTerm, object: &RdfTerm) -> bool {
         self.lock().remove_direct(subject, predicate, object)
+    }
+
+    /// All statements, with every link of the hierarchy in both directions.
+    pub(crate) fn statements_both_ways(&self) -> Vec<RdfTriple> {
+        self.lock().with_inverse_links().triples()
+    }
+
+    /// A new document with these statements, like one saved and read again: its base IRI is the ontology's, if they
+    /// declare one.
+    pub(crate) fn with_statements(&self, statements: impl IntoIterator<Item = RdfTriple>) -> PassDocument {
+        let raw = PassGraph::from_triples(statements);
+        let base = declared_base(&raw).unwrap_or_else(|| self.base_iri().to_string());
+        PassDocument::new(raw, base, Vec::new(), Vec::new())
     }
 
     /// A number that grows with every change of the document's statements; equal numbers mean an unchanged
@@ -719,6 +726,17 @@ fn shared_location(location: impl ModelLocation + 'static) -> Arc<dyn ModelLocat
         Some(shared) => shared.clone(),
         None => Arc::new(location),
     }
+}
+
+/// The IRI of the first ontology the statements declare.
+fn declared_base(raw: &PassGraph) -> Option<String> {
+    let mut declared: Vec<&str> = raw
+        .subjects_iter(&RdfTerm::iri(RDF_TYPE), &RdfTerm::iri(&format!("{OWL}Ontology")))
+        .filter(|s| s.is_iri())
+        .map(RdfTerm::value)
+        .collect();
+    crate::internal::text::sort_ordinal(&mut declared);
+    declared.first().map(|s| s.to_string())
 }
 
 /// The IRIs of the process models, which decide the default prefix of the canonical form.

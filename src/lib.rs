@@ -38,6 +38,7 @@
 //! Documents and element views are cheap handles (clone them freely); documents are `Send` and `Sync`.
 //! [`PassDocument::validate`] checks a document against the rules of PASS and ALPS; [`ProcessModel::snapshot`]
 //! copies a model into plain immutable data; [`sisi`] simulates a model and runs the model check of the Visio add-in.
+//! [`verification`] (experimental) checks whether a model keeps the rules of the specification it implements.
 //! [`PassDocument::open`] opens a model from where it is stored and [`PassDocument::save_back`] writes it back, but
 //! never over a change by someone else; [`ModelLocation`] stands for the place: a file, a server, or a storage of your
 //! own. Models on a server (`HttpLocation`: triple stores such as Fuseki and Oxigraph, or any web address) need the
@@ -115,6 +116,7 @@ mod snapshot;
 mod state;
 mod term;
 mod validation;
+pub mod verification;
 
 /// Written by tools/generate.mjs from the ontologies and shapes in resources/, and by tools/CharsetTables.java from
 /// Java's charsets, and left as written.

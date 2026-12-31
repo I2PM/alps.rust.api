@@ -1,4 +1,4 @@
-//! The command line (`alps convert`, `alps hash`), run as the built program; a port of alps.java.api's AlpsCliTest.
+//! The command line (`alps convert`, `alps hash`, `alps verify`), run as the built program; a port of alps.java.api's AlpsCliTest.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -146,4 +146,65 @@ fn refuses_to_hash_a_model_without_a_canonical_form() {
     assert_eq!(hash.code, 1);
     assert!(hash.err.starts_with("Error: Cannot write canonical Turtle"), "{}", hash.err);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A model with one layer L and one subject; `more` are further statements about the subject.
+fn small_model(name: &str, more: &str) -> String {
+    format!(
+        "@prefix s: <http://www.i2pm.net/standard-pass-ont#> . @prefix a: <http://www.imi.kit.edu/abstract-pass-ont#> .\n\
+         @prefix : <http://example.org/{name}#> .\n\
+         :{name} a s:PASSProcessModel ; s:hasModelComponentLabel \"Model {name}\" ; s:contains :L .\n\
+         :L a a:ModelLayer ; s:contains :S .\n\
+         :S a s:FullySpecifiedSubject ; s:hasModelComponentLabel \"S\" {more} .\n"
+    )
+}
+
+#[test]
+fn verifies_a_model_against_its_specifications() -> Result<()> {
+    let dir = temp_dir("verify");
+    let write = |name: &str, text: &str| -> Result<String> {
+        let path = dir.join(name);
+        std::fs::write(&path, text)?;
+        Ok(s(&path).to_string())
+    };
+    let x = write("x.ttl", &small_model("X", ""))?;
+    let y = write("y.ttl", &small_model("Y", "; a:implements <http://example.org/X#S>"))?;
+    let z = write("z.ttl", &small_model("Z", "; a:implements <http://example.org/Y#S>, <http://example.org/X#S>"))?;
+    let both =
+        write("both.ttl", &(small_model("X", "") + &small_model("Y", "; a:implements <http://example.org/X#S>")))?;
+
+    let valid = run(&["verify", &x, &y]);
+    assert_eq!((valid.code, valid.out.as_str()), (0, "\"Model Y\" implements \"Model X\": valid (open world)\n"));
+    let turned = run(&["verify", &y, &x]);
+    assert_eq!(turned.code, 1, "{}", turned.out);
+    assert!(turned.out.contains("error [M1]"), "{}", turned.out);
+
+    // one report for each pair; the worst result counts
+    let chain = run(&["verify", &x, &y, &z, "--strict"]);
+    assert_eq!(chain.code, 0, "{}{}", chain.out, chain.err);
+    assert_eq!(chain.out.split("\n\n").count(), 3, "{}", chain.out);
+    let json = run(&["verify", &x, &y, &z, "--json"]).out;
+    assert!(json.starts_with("[{\n") && json.ends_with("}]\n"), "{json}");
+    assert_eq!(json.matches("\"result\": \"valid\"").count(), 3, "{json}");
+
+    // several models in a file need names
+    let unnamed = run(&["verify", &both, &both]);
+    assert_eq!(unnamed.code, 2);
+    assert!(unnamed.err.starts_with("Error: Several process models, name one; the file holds: ["), "{}", unnamed.err);
+    let named = ["verify", &both, &both, "--spec-model", "Model X", "--impl-model", "http://example.org/Y#Y"];
+    assert_eq!(run(&named).out, valid.out);
+    let unknown = run(&["verify", &x, &y, &z, "--spec-model", "Model X", "--spec-model", "Q"]);
+    assert_eq!((unknown.code, unknown.err.trim_end()), (2, "Error: No such process model: [Q]"));
+
+    assert_eq!(run(&["verify", &x, &y, "--without-layer", "http://example.org/Y#L"]).code, 1);
+    let layer = run(&["verify", &x, &y, "--without-layer", "Q"]);
+    assert_eq!((layer.code, layer.err.trim_end()), (2, "Error: No such layer: Q"));
+    for wrong in [&["verify", &x][..], &["verify", &x, &y, "--spec-model"], &["verify", &x, &y, "--frobnicate"]] {
+        let wrong = run(wrong);
+        assert_eq!(wrong.code, 2);
+        assert!(wrong.err.contains("Usage:"), "{}", wrong.err);
+    }
+    assert_eq!(run(&["verify", &x, s(&dir.join("missing.ttl"))]).code, 2);
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
 }

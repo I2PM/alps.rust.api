@@ -226,6 +226,31 @@ SiSi runs on a thread of its own with a large stack (path trees are built recurs
 (`sisi::run_snapshot`, `sisi::model_check_snapshot`); element categories are then named by their IDs, as a snapshot
 does not hold the labels of the category classes.
 
+## Does a model keep the rules of its specification?
+
+`alps_api::verification` checks whether a model keeps the rules of the abstract model (the specification) it
+implements: subjects, messages, behavior, guards, macros and extensions. What implements what is taken only from
+`abstract-pass-ont:implements`. It is ported from alps-verification (Java, 0.1.0-SNAPSHOT), with the same findings and
+reports, and is **experimental** like it: rules, texts and the API can still change.
+
+```rust,no_run
+use alps_api::PassDocument;
+use alps_api::verification::{self, Mode};
+
+fn main() -> alps_api::Result<()> {
+    let spec = verification::choose(&PassDocument::load("specification.owl")?, None)?; // or Some(IRI, ID or label)
+    let implementation = verification::choose(&PassDocument::load("implementation.owl")?, None)?;
+    let report = verification::verify(&spec, &implementation, Mode::OpenWorld)?;
+    println!("{report}"); // or report.to_json(), report.result(), report.findings()
+    Ok(())
+}
+```
+
+Every finding names its rule, the elements in both models and, for behavior, an example run. The result is `valid`,
+`not valid` or `not fully checked`; it is never `valid` if something was skipped. With `Mode::Strict`, links to
+something that is in neither model are errors. `verification::verify_all` checks against several specifications (one
+report for each pair) and can leave out layers. On the command line it is `alps verify`, see below.
+
 ## Canonical Turtle for git, content hash and command line
 
 `RdfFormat::CanonicalTurtle` writes a model as Turtle in a fixed form: one statement per line, sorted, with fixed
@@ -263,10 +288,11 @@ alps convert order.ttl order.owl          # format from the extension
 alps convert order.owl - --format nt      # to the console; --links-as-stated writes exactly the statements
 alps hash order.owl order.ttl             # the same hash for both
 alps merge base.ttl ours.ttl theirs.ttl   # three-way merge into ours.ttl (see below)
+alps verify spec.owl impl.owl             # does impl.owl keep the rules of spec.owl? --strict, --json (not in 1.2.0)
 ```
 
 The exit code is 0 on success, 1 if a file could not be read or written (or a merge has conflicts), 2 for wrong
-arguments.
+arguments. `alps verify` differs: 0 valid, 1 not valid, 3 not fully checked, 2 wrong arguments or an unreadable file.
 
 ## Files, and other places
 
@@ -462,6 +488,7 @@ locally. The rules are specified in alps.conformance's
 - Validation with the rules and messages of the other libraries, on demand, on load or before saving.
 - Snapshots: immutable plain copies of a model for fast runtime use.
 - SiSi and the model check (`alps_api::sisi`), with CSV, HTML, text and JSON reports.
+- Checking a model against the specifications it implements (`alps_api::verification`, experimental).
 - Logging through the [`log`](https://docs.rs/log) facade: loading with issues gives a warning (target
   `alps_api::document`); validating logs its time and number of findings, or that it reused the previous report, at
   Debug; SiSi (target `alps_api::sisi`) logs a summary of every run and the model check's validation step at Info,
@@ -476,6 +503,8 @@ and SiSi's subjects, end states, findings and both model checks, the canonical f
 statements and canonical form every editing scenario saves, and the result and conflicts of every merge case.
 Every file is compared byte for byte. `tests/real_models.rs` does the same for folders of real models (see the
 comment in the file); on 2026-12-24 all files of all 30 real models were the same as in Java.
+
+`tests/verification.rs` compares the findings and the report of every case in the suite's folder `verification`.
 
 Known differences from the reference:
 
