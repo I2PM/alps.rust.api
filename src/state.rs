@@ -379,7 +379,7 @@ impl State {
         self.literals_of(node, &t(prop)).map(RdfTerm::value).min_by(|a, b| cmp_ordinal(a, b)).map(str::to_string)
     }
 
-    fn integer_of(&self, node: &RdfTerm, prop: &'static str) -> Option<i32> {
+    pub(crate) fn integer_of(&self, node: &RdfTerm, prop: &'static str) -> Option<i32> {
         let text = self.string_of(node, prop)?;
         let trimmed = js_trim(&text);
         let body = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
@@ -387,6 +387,11 @@ impl State {
             return None;
         }
         trimmed.strip_prefix('+').unwrap_or(trimmed).parse::<i32>().ok()
+    }
+
+    /// Whether the value is `*`, with white space around it as for a number.
+    pub(crate) fn is_unlimited(&self, node: &RdfTerm, prop: &'static str) -> bool {
+        self.string_of(node, prop).is_some_and(|text| js_trim(&text) == "*")
     }
 
     /// All labels (hasModelComponentLabel) by language tag ("" for none); per language the smallest text.

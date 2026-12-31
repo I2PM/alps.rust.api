@@ -123,6 +123,7 @@ pub(crate) fn validate(state: &State, options: &ValidationOptions) -> Validation
         if options.runs(Check::Structure) {
             v.structure();
             v.unknown_classes();
+            v.ignored_numbers();
         }
         if options.runs(Check::Contradictions) {
             v.contradictions();
@@ -279,6 +280,48 @@ impl Validator<'_> {
             );
             self.report(Check::Structure, "unknown-class", Severity::Warning, s.value(), message);
         }
+    }
+
+    /// Values that should be a number but are read as none, so that nobody loses a priority without noticing. The Visio
+    /// stencils write `*` for "unlimited", which is fine as a maximum or an upper bound.
+    fn ignored_numbers(&mut self) {
+        for e in self.state.elements(any) {
+            match self.state.view(&e) {
+                ViewType::ModelLayer | ViewType::SubjectBehavior | ViewType::Transition => {
+                    self.check_number(&e, sp::hasPriorityNumber, false);
+                }
+                ViewType::Subject => self.check_number(&e, sp::hasMaximumSubjectInstanceRestriction, true),
+                ViewType::TransitionCondition => {
+                    self.check_number(&e, sp::hasMultiSendLowerBound, false);
+                    self.check_number(&e, sp::hasMultiSendUpperBound, true);
+                    self.check_number(&e, sp::hasMultiReceiveLowerBound, false);
+                    self.check_number(&e, sp::hasMultiReceiveUpperBound, true);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn check_number(&mut self, e: &RdfTerm, property: &'static str, unlimited_allowed: bool) {
+        if self.state.integer_of(e, property).is_some() || unlimited_allowed && self.state.is_unlimited(e, property) {
+            return;
+        }
+        let value = match self.state.string_of(e, property) {
+            Some(text) => format!("\"{text}\""),
+            None => {
+                // no literal: a link, or nothing at all
+                let links = self.graph().objects(e, &t(property));
+                if links.is_empty() {
+                    return;
+                }
+                let iris = links.iter().filter(|o| o.is_iri()).map(|o| o.value());
+                iris.min_by(|a, b| cmp_ordinal(a, b)).map_or("a blank node".to_string(), |iri| format!("<{iri}>"))
+            }
+        };
+        let name = jena_local_name(property);
+        let message =
+            format!("{name} is ignored: {value} is not a whole number in the digits 0-9 that fits into 32 bits");
+        self.report_element(Check::Structure, "ignored-number", Severity::Warning, e, &message);
     }
 
     // ---------------------------------------------------------------- CONTRADICTIONS
